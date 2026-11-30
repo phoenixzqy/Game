@@ -11973,12 +11973,12 @@ function sr(e, t, a) {
   }
   return a;
 }
-function or(e, t, a, i) {
+function or(e, t, a, i, periodicDamage = false) {
   if (
     e.kind !== "player" ||
     t.kind !== "monster" ||
     t.friendly ||
-    i === "None" ||
+    (i === "None" && !periodicDamage) ||
     a <= 0 ||
     !e.stats.GemLifeStealPercent
   )
@@ -14088,7 +14088,7 @@ var F = ["Up", "UpRight", "Right", "DownRight", "Down", "DownLeft", "Left", "UpL
       ((a = Cs(this, e, a, i, n)),
         (a = ao(this, e, t, a, n)),
         (a = ir(this, e, t, a, n)),
-        (a = Ir(this, e, t, a, n, i)));
+        (a = Ir(this, e, t, a, n, i, o)));
       const p = t.hp;
       let g = !0,
         y = 0;
@@ -14345,8 +14345,8 @@ var F = ["Up", "UpRight", "Right", "DownRight", "Down", "DownLeft", "Left", "UpL
       if (
         (i !== "None" && !s && Es(this, e, t, Math.min(w, p), n),
         Hr(this, e, t, Math.min(w, p), i, n),
-        s || (Rr(this, e, t, Math.min(w, p), i), affixManaOnHit(this, e, t, Math.min(w, p), i)),
-        or(e, t, Math.min(w, Math.max(0, p)), i),
+        s || (Rr(this, e, t, Math.min(w, p), i, o, n), affixManaOnHit(this, e, t, Math.min(w, p), i)),
+        or(e, t, Math.min(w, Math.max(0, p)), i, o),
         e.kind === "player" &&
           e.hp > j &&
           this.emit("DamageIndicator", {
@@ -18417,22 +18417,15 @@ function autoBattleTaoist({ g, r, cfg, api, enemies }) {
       candidates.push(autoBattleCandidate(sk, pet, benefit, 1, api, r));
     }
   }
-  // The existing game permits one kind per summon family. Choose once per family
-  // to avoid repeatedly replacing different pets with each other.
-  for (const family of [
-    ["SummonSkeleton", "SummonSpiritServant"],
-    ["SummonMoonSpirit", "SummonTiger", "AdvancedSummon", "SummonShinsu"],
+  // Different summon kinds coexist; maintain each configured kind independently.
+  for (const chosen of [
+    "SummonSkeleton",
+    "SummonSpiritServant",
+    "SummonMoonSpirit",
+    "SummonTiger",
+    "AdvancedSummon",
+    "SummonShinsu",
   ]) {
-    const chosen = family.find((spell) => {
-      const sk = g.skill(r, spell);
-      return (
-        autoBattleBound(sk) &&
-        !sk.d.DreamSkill?.passive &&
-        !g.rules.adaptations.disabledSpells?.[spell] &&
-        (cfg.skills === null || cfg.skills.includes(spell))
-      );
-    });
-    if (!chosen) continue;
     const sk = autoBattleSkill(g, r, cfg, api, chosen);
     if (!sk) continue;
     const id =
@@ -18845,8 +18838,11 @@ function affixRangeExtra(e, t, a) {
     .filter((i) => i.type === a)
     .reduce((i, n) => i + affixRoll(e, n) - n.low, 0);
 }
-function Ir(e, t, a, i, n, s) {
-  if (s === "None") return i;
+function Ir(e, t, a, i, n, s, periodicDamage = false) {
+  // Poisoning stores its base tick; burns already store damage from a resolved hit.
+  const periodicPoison =
+    periodicDamage && t.kind === "player" && n === "Poisoning" && s === "None";
+  if (s === "None" && !periodicPoison) return i;
   const o = t.kind === "player" ? t : t.friendly ? e.roles.find((l) => l.id === t.master) : void 0;
   if (!o) return i;
   if (t.kind !== "player")
@@ -18866,6 +18862,7 @@ function Ir(e, t, a, i, n, s) {
       i *= 1 + affixRoll(e, l) / 100;
       continue;
     }
+    if (periodicPoison && l.type !== 42) continue;
     ![10, 41, 42, 81, 85].includes(l.type) ||
       ([81, 85].includes(l.type) && e.rng.next(100) >= l.rate) ||
       (l.type === 10 && !c) ||
@@ -18938,14 +18935,14 @@ function Nr(e, t, a) {
   );
   return ((i.used += n), n);
 }
-function Rr(e, t, a, i, n) {
+function Rr(e, t, a, i, n, periodicDamage = false, spell) {
   if (
     !e.rules.adaptations.dreamRuntime ||
     t.kind !== "player" ||
     t.dead ||
     a.kind !== "monster" ||
     a.friendly ||
-    n === "None" ||
+    (n === "None" && !periodicDamage) ||
     i <= 0
   )
     return;
@@ -18957,7 +18954,7 @@ function Rr(e, t, a, i, n) {
       .filter((h) => h.type === 20)
       .reduce((h, p) => h + affixRoll(e, p), 0);
   if ((s.job !== "Warrior" && (o = Math.min(12, o)), P(t, a) > 1)) o = Math.trunc(o / 2);
-  else {
+  else if (!periodicDamage && !["FireWall", "PoisonCloud", "DragonFlame"].includes(spell)) {
     const h = U[t.dir];
     (!h || a.x !== t.x + h[0] || a.y !== t.y + h[1]) && (o = 0);
   }

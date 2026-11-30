@@ -306,3 +306,9 @@ html:not([data-controls=mobile]) #win-display{width:440px;max-width:calc(100% - 
 #win-display label{display:block;margin:8px 0;color:#e8d6ac}#desktop-resolution{display:block;width:100%;min-height:40px}#display-current{color:#a9d3ba}#display-save-status{font-size:12px;color:#bab9a5}#win-display .body>button{display:block;width:100%;margin:10px 0;min-height:38px}
 
 #exit-game-fullscreen{position:fixed;top:10px;right:175px;z-index:1000;min-height:36px;padding:8px 14px;background:#171b16eF;color:#ffe4a4;border:1px solid #ab9564;font:14px system-ui;box-shadow:0 2px 8px #0008}#display-fullscreen-hint{font-size:12px;color:#d4c9ae}
+
+/* Keep at most ten eight-slot rows visible; expanded rows scroll in the same bag. */
+#win-bag{width:370px}
+#win-bag .bag-scroll{width:340px;max-height:min(414px,calc(100dvh - 220px));margin:14px 0 0;overflow:auto;scrollbar-width:thin;overscroll-behavior:contain;touch-action:pan-y}
+html[data-controls=mobile] #win-bag.mobile-classic .bag-scroll{max-height:min(414px,calc(var(--classic-height,100dvh) - 190px))}
+html[data-turned] #win-bag .bag-scroll{touch-action:auto}

@@ -11712,12 +11712,12 @@ function absorbGemGuard(g, target, amount) {
   }
   return amount;
 }
-function gemLifeSteal(source, target, damage, defence) {
+function gemLifeSteal(source, target, damage, defence, periodicDamage = false) {
   if (
     source.kind !== "player" ||
     target.kind !== "monster" ||
     target.friendly ||
-    defence === "None" ||
+    (defence === "None" && !periodicDamage) ||
     damage <= 0 ||
     !source.stats.GemLifeStealPercent
   )
@@ -13655,7 +13655,7 @@ var Game7 = class {
     raw = monsterAffixDamage(this, source, raw, defence, spell);
     raw = dreamOutgoing(this, source, target, raw, spell);
     raw = gemDamageBonus(this, source, target, raw, spell);
-    raw = affixOutgoing(this, source, target, raw, spell, defence);
+    raw = affixOutgoing(this, source, target, raw, spell, defence, periodicDamage);
     const hpBefore = target.hp;
     let hit = true,
       armor = 0;
@@ -13944,10 +13944,10 @@ var Game7 = class {
       dreamBossAfterHit(this, source, target, Math.min(amount, hpBefore), spell);
     affixAfterHit(this, source, target, Math.min(amount, hpBefore), defence, spell);
     if (!deathEffect) {
-      nativeLifeSteal(this, source, target, Math.min(amount, hpBefore), defence);
+      nativeLifeSteal(this, source, target, Math.min(amount, hpBefore), defence, periodicDamage, spell);
       affixManaOnHit(this, source, target, Math.min(amount, hpBefore), defence);
     }
-    gemLifeSteal(source, target, Math.min(amount, Math.max(0, hpBefore)), defence);
+    gemLifeSteal(source, target, Math.min(amount, Math.max(0, hpBefore)), defence, periodicDamage);
     if (source.kind === "player" && source.hp > hpBeforeLifeSteal)
       this.emit("DamageIndicator", {
         ObjectID: source.id,
@@ -17834,22 +17834,15 @@ function autoBattleTaoist({ g, r, cfg, api, enemies }) {
       candidates.push(autoBattleCandidate(sk, pet, benefit, 1, api, r));
     }
   }
-  // The existing game permits one kind per summon family. Choose once per family
-  // to avoid repeatedly replacing different pets with each other.
-  for (const family of [
-    ["SummonSkeleton", "SummonSpiritServant"],
-    ["SummonMoonSpirit", "SummonTiger", "AdvancedSummon", "SummonShinsu"],
+  // Different summon kinds coexist; maintain each configured kind independently.
+  for (const chosen of [
+    "SummonSkeleton",
+    "SummonSpiritServant",
+    "SummonMoonSpirit",
+    "SummonTiger",
+    "AdvancedSummon",
+    "SummonShinsu",
   ]) {
-    const chosen = family.find((spell) => {
-      const sk = g.skill(r, spell);
-      return (
-        autoBattleBound(sk) &&
-        !sk.d.DreamSkill?.passive &&
-        !g.rules.adaptations.disabledSpells?.[spell] &&
-        (cfg.skills === null || cfg.skills.includes(spell))
-      );
-    });
-    if (!chosen) continue;
     const sk = autoBattleSkill(g, r, cfg, api, chosen);
     if (!sk) continue;
     const id =
@@ -18322,8 +18315,11 @@ function affixRangeExtra(g, r, type) {
     .filter((a) => a.type === type)
     .reduce((n, a) => n + affixRoll(g, a) - a.low, 0);
 }
-function affixOutgoing(g, source, target, raw, spell, defence) {
-  if (defence === "None") return raw;
+function affixOutgoing(g, source, target, raw, spell, defence, periodicDamage = false) {
+  // Poisoning stores its base tick; burns already store damage from a resolved hit.
+  const periodicPoison =
+    periodicDamage && source.kind === "player" && spell === "Poisoning" && defence === "None";
+  if (defence === "None" && !periodicPoison) return raw;
   const owner =
     source.kind === "player"
       ? source
@@ -18345,6 +18341,7 @@ function affixOutgoing(g, source, target, raw, spell, defence) {
       raw *= 1 + affixRoll(g, a) / 100;
       continue;
     }
+    if (periodicPoison && a.type !== 42) continue;
     if (
       ![10, 41, 42, 81, 85].includes(a.type) ||
       ([81, 85].includes(a.type) && g.rng.next(100) >= a.rate)
@@ -18433,14 +18430,14 @@ function recoverManaBudget(g, r, amount) {
   window.used += actual;
   return actual;
 }
-function nativeLifeSteal(g, source, target, damage, defence) {
+function nativeLifeSteal(g, source, target, damage, defence, periodicDamage = false, spell) {
   if (
     !g.rules.adaptations.dreamRuntime ||
     source.kind !== "player" ||
     source.dead ||
     target.kind !== "monster" ||
     target.friendly ||
-    defence === "None" ||
+    (defence === "None" && !periodicDamage) ||
     damage <= 0
   )
     return;
@@ -18453,7 +18450,7 @@ function nativeLifeSteal(g, source, target, damage, defence) {
       .reduce((n, a) => n + affixRoll(g, a), 0);
   if (r.job !== "Warrior") rate = Math.min(12, rate);
   if (distance(source, target) > 1) rate = Math.trunc(rate / 2);
-  else {
+  else if (!periodicDamage && !["FireWall", "PoisonCloud", "DragonFlame"].includes(spell)) {
     const step2 = vectors[source.dir];
     if (!step2 || target.x !== source.x + step2[0] || target.y !== source.y + step2[1]) rate = 0;
   }

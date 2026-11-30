@@ -542537,7 +542537,7 @@ function updateNoviceGuide() {
   }
 }
 
-const bagExpansionConfig = { baseSlots: 48, columns: 8, maxRows: 4, itemId: 9001, price: 20000 };
+const bagExpansionConfig = { baseSlots: 48, columns: 8, maxRows: 14, itemId: 9001, price: 20000 };
 let activeBagTab = "equipment",
   activeStoragePage = 0;
 function equipmentBagCapacity(me) {
@@ -542711,7 +542711,14 @@ function prepareExpandableBag(w, m) {
   };
   money.prepend(organize);
   grid.style.height = (baseRows + config.maxRows) * 41 + 4 + "px";
-  grid.style.margin = "14px 0 0";
+  const viewport = document.createElement("div");
+  viewport.className = "bag-scroll";
+  viewport.tabIndex = 0;
+  viewport.setAttribute("role", "region");
+  viewport.setAttribute("aria-label", w.el.querySelector("h2")?.textContent || "");
+  grid.before(viewport);
+  viewport.append(grid);
+  grid.style.margin = "0";
   grid.style.backgroundRepeat = "repeat-y";
   for (let row = rows; row < config.maxRows; row++) {
     for (let column = 0; column < config.columns; column++) {
