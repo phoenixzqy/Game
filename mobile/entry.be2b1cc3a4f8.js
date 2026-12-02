@@ -477,7 +477,7 @@ var MobileController = class {
       return;
     }
     const target =
-      spell === "Healing"
+      ["Healing", "BlessedArmour", "MassHealing"].includes(spell)
         ? healingTarget(m, s.actors, this.healTarget)
         : mode === "self"
           ? m
@@ -531,7 +531,7 @@ var MobileController = class {
     const keepAttack =
         mode === "toggle" || mode === "armed" || (mode === "self" && spell !== "Teleport"),
       combat = { attacking: this.attacking, force: this.force },
-      healTarget = spell === "Healing" ? this.healTarget : 0;
+      healTarget = ["Healing", "BlessedArmour", "MassHealing"].includes(spell) ? this.healTarget : 0;
     this.clear();
     if (keepAttack) Object.assign(this, combat);
     this.healTarget = healTarget;

@@ -1,4 +1,4 @@
-const CACHE = "backmir-classic-pages-963b8656a90a430f";
+const CACHE = "backmir-classic-pages-e9cf36db955df4ea";
 const OFFLINE_ASSETS = (function createOfflineAssets({
   storage = globalThis.caches,
   baseURL = globalThis.location?.href,

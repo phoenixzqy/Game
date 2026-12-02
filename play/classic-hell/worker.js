@@ -17020,7 +17020,7 @@ function autoBattlePending(g, r, target, spell) {
     (e) =>
       e.source === r.id &&
       e.target === target.id &&
-      e.spell === spell &&
+      (e.spell === spell || (e.kind === "buff" && e.effect?.type === spell)) &&
       e.at > g.time,
   );
 }
@@ -17794,45 +17794,110 @@ function autoBattleWizard({ g, r, cfg, api, enemies }) {
   ]);
 }
 
+// Evaluate every tile that can cover a useful ally, including empty centers.
+function autoBattleSupportCandidate(
+  g,
+  r,
+  sk,
+  api,
+  targets,
+  radius,
+  value,
+  priority,
+) {
+  const geometry = g.geometry.get(r.map),
+    centers = new Map();
+  for (const target of targets)
+    for (let y = target.y - radius; y <= target.y + radius; y++)
+      for (let x = target.x - radius; x <= target.x + radius; x++) {
+        const center = { x, y };
+        if (
+          x >= 0 &&
+          y >= 0 &&
+          x < geometry.width &&
+          y < geometry.height &&
+          autoBattleDistance(r, center) <= sk.d.Range
+        )
+          centers.set(y * geometry.width + x, center);
+      }
+  let best,
+    count = 0;
+  for (const center of centers.values()) {
+    const covered = targets.filter(
+      (a) => autoBattleDistance(a, center) <= radius,
+    );
+    const benefit = covered.reduce((sum, a) => sum + value(a), 0);
+    if (
+      !best ||
+      covered.length > count ||
+      (covered.length === count &&
+        (benefit > best.benefit ||
+          (benefit === best.benefit &&
+            (center.y < best.target.y ||
+              (center.y === best.target.y && center.x < best.target.x)))))
+    ) {
+      best = autoBattleCandidate(sk, center, benefit, priority, api, r);
+      count = covered.length;
+    }
+  }
+  return best;
+}
 function autoBattleTaoist({ g, r, cfg, api, enemies }) {
-  const candidates = autoBattleBuffCandidates(g, r, cfg, api, [
-    "BlessedArmour",
-    "SoulShield",
-  ]);
+  const candidates = [];
   const pets = Object.values(g.maps)
     .flatMap((m) => m.actors)
     .filter((a) => a.master === r.id && a.friendly && !a.dead);
-  const injured = pets.filter(
+  const allies = [r, ...pets.filter((a) => a.map === r.map)];
+  for (const spell of ["BlessedArmour", "SoulShield"]) {
+    const sk = autoBattleSkill(g, r, cfg, api, spell);
+    if (!sk) continue;
+    const missing = allies.filter(
+      (a) =>
+        !autoBattleHasBuff(g, a, spell) && !autoBattlePending(g, r, a, spell),
+    );
+    const candidate = autoBattleSupportCandidate(
+      g,
+      r,
+      sk,
+      api,
+      missing,
+      sk.d.DreamSkill ? 1 : 3,
+      () => 1,
+      0,
+    );
+    if (candidate) candidates.push(candidate);
+  }
+  const queuedHealing = (a) =>
+    (a.nativeHealing || []).reduce((sum, row) => sum + row.remaining, 0);
+  const injured = allies.filter(
     (a) =>
-      a.map === r.map &&
       a.maxHP > 0 &&
-      a.hp / a.maxHP < 0.7 &&
-      (a.hp +
-        (a.nativeHealing || []).reduce((sum, row) => sum + row.remaining, 0)) /
-        a.maxHP <
-        0.7,
+      (a.hp + queuedHealing(a)) / a.maxHP < 0.7 &&
+      !autoBattlePending(g, r, a, "Healing") &&
+      !autoBattlePending(g, r, a, "MassHealing"),
   );
   for (const spell of ["Healing", "MassHealing"]) {
     const sk = autoBattleSkill(g, r, cfg, api, spell);
     if (!sk) continue;
-    for (const pet of injured) {
-      if (
-        autoBattleDistance(r, pet) > sk.d.Range ||
-        autoBattlePending(g, r, pet, "Healing") ||
-        autoBattlePending(g, r, pet, "MassHealing")
-      )
-        continue;
-      const targets =
-        spell === "Healing"
-          ? [pet]
-          : injured.filter((a) => autoBattleDistance(a, pet) <= 1);
-      const amount = autoBattlePower(r, sk, api, "SC");
-      const benefit = targets.reduce(
-        (n, a) => n + Math.min(a.maxHP - a.hp, amount),
-        0,
+    const amount = autoBattlePower(r, sk, api, "SC");
+    const value = (a) => Math.min(a.maxHP - a.hp - queuedHealing(a), amount);
+    if (spell === "MassHealing") {
+      const candidate = autoBattleSupportCandidate(
+        g,
+        r,
+        sk,
+        api,
+        injured,
+        1,
+        value,
+        1,
       );
-      candidates.push(autoBattleCandidate(sk, pet, benefit, 1, api, r));
-    }
+      if (candidate) candidates.push(candidate);
+    } else
+      for (const pet of injured.filter((a) => a !== r)) {
+        if (autoBattleDistance(r, pet) > sk.d.Range) continue;
+        candidates.push(autoBattleCandidate(sk, pet, value(pet), 1, api, r));
+      }
   }
   // Different summon kinds coexist; maintain each configured kind independently.
   for (const chosen of [

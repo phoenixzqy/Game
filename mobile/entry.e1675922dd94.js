@@ -322,7 +322,7 @@ var MobileController = class {
       }
     }
     const target =
-      spell === "Healing"
+      ["Healing", "BlessedArmour", "MassHealing"].includes(spell)
         ? healingTarget(m, s.actors, this.healTarget)
         : mode === "self"
           ? m
@@ -349,7 +349,7 @@ var MobileController = class {
       this.b.message("mana");
       return;
     }
-    const healTarget = spell === "Healing" ? this.healTarget : 0;
+    const healTarget = ["Healing", "BlessedArmour", "MassHealing"].includes(spell) ? this.healTarget : 0;
     this.clear();
     this.healTarget = healTarget;
     this.b.changed?.();

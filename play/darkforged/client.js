@@ -4430,8 +4430,6 @@ const selfSpells = new Set([
   "ThunderStorm",
   "LionRoar",
   "SoulShield",
-  "BlessedArmour",
-  "MassHealing",
   "MassHiding",
   "AdvancedSummon",
   "BeastArmour",
