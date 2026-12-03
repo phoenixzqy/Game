@@ -4345,10 +4345,10 @@ function installV2(ctx, hooks) {
 }
 
 // singleplayer/mobile/equipment-comparison.js
-function inspectedItem(me, { ownerId, uid, type, slot }) {
-  if (!me || me.id !== ownerId) return null;
+function inspectedItem(me, { ownerId, uid, type, slot, mercenaryId }) {
+  if (!me || me.id !== ownerId || (type === "mercenary" && me.mercenary?.id !== mercenaryId)) return null;
   const list =
-    type === "equipment" && slot === 13
+    type === "mercenary" ? me.mercenary?.equipment : type === "equipment" && slot === 13
       ? [me.inventory?.find((i) => i?.uid === me.mountUid) || me.equipment?.[13]]
       : type === "equipment"
         ? me.equipment
@@ -4375,10 +4375,11 @@ function equipmentComparison(me, selection, { itemDef, equipSlots, preferredSlot
     : selection.type === "equipment" && slots.includes(selection.slot)
       ? selection.slot
       : slots[0];
+  const wearer = selection.type === "mercenary" ? me.mercenary : me;
   const worn =
     slot === 13
       ? me.inventory?.find((i) => i?.uid === me.mountUid) || me.equipment?.[13]
-      : me.equipment?.[slot];
+      : wearer.equipment?.[slot];
   return { item, slots, slot, worn: worn || null };
 }
 
@@ -4854,7 +4855,7 @@ async function mountMobile(b) {
   function inventoryDetail(slot, type, x) {
     const s = b.state(),
       item =
-        type === "equipment"
+        type === "mercenary" ? s.me.mercenary?.equipment[slot] : type === "equipment"
           ? slot === 13
             ? s.me.inventory.find((i) => i?.uid === s.me.mountUid) || s.me.equipment[slot]
             : s.me.equipment[slot]
@@ -4864,7 +4865,7 @@ async function mountMobile(b) {
     if (!item) return;
     const uid = item.uid,
       owner = s.me.id,
-      selection = { uid, ownerId: owner, type, slot },
+      selection = { uid, ownerId: owner, type, slot, mercenaryId: type === "mercenary" ? s.me.mercenary?.id : undefined },
       body = dialog(b.itemName(item), x),
       panel = body.parentElement;
     panel.classList.add("mobile-item-inspector");
@@ -5018,7 +5019,9 @@ async function mountMobile(b) {
         },
         footer,
       );
-    if (type === "equipment") {
+    if (type === "mercenary") {
+      action("remove", () => b.command("MercenaryUnequip", {UniqueID: uid, To: b.freeSlot(item)}));
+    } else if (type === "equipment") {
       if (slot === 13) action("mount", () => b.command("ToggleMount"));
       else
         action("remove", () =>
@@ -5027,6 +5030,16 @@ async function mountMobile(b) {
     } else if (type === "storage") action("withdraw", () => b.transfer("TakeBackItem", slot, uid));
     else {
       action("use", () => b.use(current(), preferredSlot ?? (comparing ? view()?.slot : void 0)));
+      const mercenaryLabel = b.mercenaryAction?.(item);
+      if (mercenaryLabel) {
+        const give = button(mercenaryLabel, async () => {
+          panelTaps.reset();
+          const selected = current();
+          if (selected) await b.useMercenary(selected, preferredSlot ?? undefined);
+          closeDetail();
+        }, footer);
+        give.dataset.mobileMercenary = "";
+      }
       if (b.itemMode() === "store") action("store", () => b.transfer("StoreItem", slot, uid));
       if (["repair", "specialRepair"].includes(b.itemMode()))
         action("repair", () =>
@@ -5143,13 +5156,14 @@ async function mountMobile(b) {
       if (attr in el.dataset) {
         const slot = Number(el.dataset[attr]),
           item =
-            type === "equipment" && slot === 13
+            type === "equipment" && el.closest("#win-mercenary")
+              ? state.me.mercenary?.equipment[slot] : type === "equipment" && slot === 13
               ? state.me.inventory.find((i) => i?.uid === state.me.mountUid) ||
                 state.me.equipment[slot]
               : state?.me?.[list]?.[slot];
         return {
           key: `${scope}:${type}:${type === "inventory" ? b.itemMode() + ":" : ""}${item?.uid ?? "empty" + slot}`,
-          type,
+          type: type === "equipment" && el.closest("#win-mercenary") ? "mercenary" : type,
           slot,
           uid: item?.uid,
           el,
@@ -5186,6 +5200,10 @@ async function mountMobile(b) {
     }
     if (type === "forge") {
       forgePicker(el);
+      return;
+    }
+    if (type === "mercenary") {
+      inventoryDetail(slot, type, event.clientX);
       return;
     }
     if (type === "skill") {
@@ -5610,7 +5628,7 @@ async function mountMobile(b) {
       closeDetail();
       barStamp = "";
     } else {
-      dom.text(
+      if (m2 || !b.renderStatus?.(vitals, s.me)) dom.text(
         vitals,
         `${s.me.name} \xB7 Lv.${s.me.level}   HP ${s.me.hp}/${s.me.maxHP}   MP ${s.me.mp}/${s.me.maxMP}`,
       );

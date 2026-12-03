@@ -3531,18 +3531,21 @@ function utilityActionHost() {
 }
 function makeWindow(id, title, classes) {
   let el = $("#win-" + id);
+  const previousPosition = !mobileMode && el ? Object.fromEntries(["left","top","right","bottom","transform"].map(key => [key, el.style[key]])) : null;
   const mobileNext = mobileMode ? el?.nextSibling : null,
     scrollView = captureWindowScroll(el);
   if (el) el.remove();
   el = document.createElement("section");
   el.className = "window " + classes;
   el.id = "win-" + id;
+  if (previousPosition) Object.assign(el.style, previousPosition);
   el.innerHTML = ((p) =>
     `<h2>${p.v0}</h2><button class="close" aria-label="${i18n.t("ui.a05c1eacbc1a.text0", { v1: p.v1 })}">×</button><div class="body"></div>`)(
     { v0: esc(title), v1: esc(title) },
   );
   $("#windows").insertBefore(el, mobileNext || null);
   restoreWindowScroll(el, scrollView);
+  if (typeof mercenaryArrangeWindows === "function") mercenaryArrangeWindows();
   el.querySelector(".close").onclick = () => closeWindow(id);
   if (mobile) {
     mobile.panelOpen(el);
@@ -3903,6 +3906,7 @@ const equipSlots = {
 };
 async function useItem(item, preferredSlot) {
   const d = items.get(item.id);
+  if (!mobile && mercenaryRecipient() && mercenaryItemAction(item)) return mercenaryUseItem(item, preferredSlot);
   if (d.Type === "Scroll" && [1, 2].includes(d.Shape)) {
     cancelControl();
     selected = 0;
@@ -3979,96 +3983,7 @@ function openWindow(name, refresh = false) {
     setupEquipmentManagement(w, "bag");
   } else if (name === "character") {
     const w = makeWindow(name, i18n.t("character.title"), "character-window");
-    const statRow = (label, value) =>
-      '<div class="char-stat-row"><span>' +
-      esc(label) +
-      "</span><strong>" +
-      esc(value) +
-      "</strong></div>";
-    w.body.innerHTML = `<div class="char-layout"><div class="char-equipment"><div class="paperdoll ${m.gender === "Female" ? "female" : ""}"><div class="char-name">${esc(m.name)}</div></div><div class="character-help">${esc(i18n.t("character.help"))}</div></div><div class="char-stats"><h3>${esc(i18n.t("character.role"))}</h3>${statRow(i18n.t("character.job"), jobs[m.job])}${statRow(i18n.t("character.level"), m.level)}${m.honorTitle ? statRow(i18n.t("character.honor"), i18n.text(m.honorTitle)) : ""}<h3>${esc(i18n.t("character.primary"))}</h3>${["AC", "MAC", "DC", "MC", "SC"].map((k) => statRow(i18n.t("character." + k), (m.stats["Min" + k] || 0) + "–" + (m.stats["Max" + k] || 0))).join("")}<h3>${esc(i18n.t("character.secondary"))}</h3>${[["Agility"], ["Accuracy"], ["PhysicalDodgePercent", "%"], ["MagicDodgePercent", "%"], ["Luck"], ["AttackSpeed"], ["CastSpeed"], ["HandWeight"], ["NativeMoveSpeed"]].map(([key, unit]) => statRow(i18n.t("character." + key), (m.stats[key] || 0) + (unit || ""))).join("")}</div></div>`;
-    const doll = w.body.querySelector(".paperdoll");
-    characterEquipmentLayout.forEach(({ slot: i, x, y, width, height, body }) => {
-      const label = i18n.t("character.slot." + i);
-      const item =
-          i === 13
-            ? m.inventory.find((item) => item?.uid === m.mountUid) || m.equipment[i]
-            : m.equipment[i],
-        b = document.createElement("button");
-      b.className = "slot equipment-slot" + (body ? " body-equipment" : "");
-      b.type = "button";
-      b.dataset.equipmentSlot = i;
-      b.dataset.label = label;
-      b.style.cssText =
-        "left:" +
-        (x / characterArt.width) * 100 +
-        "%;top:" +
-        (y / characterArt.height) * 100 +
-        "%;width:" +
-        (width / characterArt.width) * 100 +
-        "%;height:" +
-        (height / characterArt.height) * 100 +
-        "%";
-      b.setAttribute(
-        "aria-label",
-        i18n.t("character.slot", {
-          slot: label,
-          item: item ? itemName(items.get(item.id), item) : i18n.t("character.empty"),
-        }),
-      );
-      doll.append(b);
-      if (i === 13) {
-        if (item) {
-          b.innerHTML = '<canvas width="36" height="36"></canvas>';
-          icon(b.querySelector("canvas"), item.id);
-          tip(b, itemText(item) + "<div>" + esc(i18n.t("character.dismount")) + "</div>");
-        } else {
-          b.classList.add("empty");
-          tip(b, i18n.t("character.mountHelp"));
-        }
-        const toggle = () => {
-          $("#tip").hidden = true;
-          command("ToggleMount");
-        };
-        b.ondblclick = toggle;
-        b.oncontextmenu = (e) => {
-          e.preventDefault();
-          toggle();
-        };
-        return;
-      }
-      if (!item) {
-        b.classList.add("empty");
-        if (!body) b.innerHTML = '<span class="equipment-empty">' + esc(label) + "</span>";
-        tip(b, i18n.t("character.emptySlot", { slot: label }));
-        return;
-      }
-      if (!body) {
-        b.innerHTML = '<canvas width="36" height="36"></canvas>';
-        icon(b.querySelector("canvas"), item.id);
-      }
-      tip(b, itemText(item), item);
-      if (isExceptional(item) && !b.classList.contains("body-equipment"))
-        b.style.boxShadow = "inset 0 0 0 1px " + exceptionalColor(item);
-      if (![0, 1, 2].includes(i)) decorateEquipmentFlow(b, item);
-      const remove = () => {
-        $("#tip").hidden = true;
-        return command("RemoveItem", {
-          Grid: "Inventory",
-          UniqueID: item.uid,
-          To: freeInventorySlot(state.me, item),
-        });
-      };
-      b.ondblclick = remove;
-      b.oncontextmenu = (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        remove();
-      };
-    });
-    paperdoll(w.body.querySelector(".paperdoll"), m);
-
-    talismanSlot(w, m);
-    setupEquipmentManagement(w, "character");
+    renderCharacterPanel(w, m);
   } else if (name === "skills") {
     skillWindow();
   } else if (name === "map") {
@@ -4080,47 +3995,145 @@ function openWindow(name, refresh = false) {
     storageWindow();
   }
 }
-function skillWindow() {
-  const m = state.me,
-    w = makeWindow("skills", i18n.t("ui.5ab263b07c6c"), "skills-window"),
+function renderCharacterPanel(w, m, mercenary = false) {
+  const statRow = (label, value) =>
+    '<div class="char-stat-row"><span>' +
+    esc(label) +
+    "</span><strong>" +
+    esc(value) +
+    "</strong></div>";
+  w.body.innerHTML = `<div class="char-layout"><div class="char-equipment"><div class="paperdoll ${m.gender === "Female" ? "female" : ""}"><div class="char-name">${esc(m.name)}</div></div><div class="character-help">${esc(i18n.t("character.help"))}</div></div><div class="char-stats"><h3>${esc(i18n.t("character.role"))}</h3>${statRow(i18n.t("character.job"), jobs[m.job])}${statRow(i18n.t("character.level"), m.level)}${m.honorTitle ? statRow(i18n.t("character.honor"), i18n.text(m.honorTitle)) : ""}<h3>${esc(i18n.t("character.primary"))}</h3>${["AC", "MAC", "DC", "MC", "SC"].map((k) => statRow(i18n.t("character." + k), (m.stats["Min" + k] || 0) + "–" + (m.stats["Max" + k] || 0))).join("")}<h3>${esc(i18n.t("character.secondary"))}</h3>${[["Agility"], ["Accuracy"], ["PhysicalDodgePercent", "%"], ["MagicDodgePercent", "%"], ["Luck"], ["AttackSpeed"], ["CastSpeed"], ["HandWeight"], ["NativeMoveSpeed"]].map(([key, unit]) => statRow(i18n.t("character." + key), (m.stats[key] || 0) + (unit || ""))).join("")}</div></div>`;
+  const doll = w.body.querySelector(".paperdoll");
+  characterEquipmentLayout.forEach(({ slot: i, x, y, width, height, body }) => {
+    if (mercenary && i === 13) return;
+    const label = i18n.t("character.slot." + i);
+    const item =
+        i === 13
+          ? m.inventory.find((item) => item?.uid === m.mountUid) || m.equipment[i]
+          : m.equipment[i],
+      b = document.createElement("button");
+    b.className = "slot equipment-slot" + (body ? " body-equipment" : "");
+    b.type = "button";
+    b.dataset.equipmentSlot = i;
+    b.dataset.label = label;
+    b.style.cssText =
+      "left:" +
+      (x / characterArt.width) * 100 +
+      "%;top:" +
+      (y / characterArt.height) * 100 +
+      "%;width:" +
+      (width / characterArt.width) * 100 +
+      "%;height:" +
+      (height / characterArt.height) * 100 +
+      "%";
+    b.setAttribute(
+      "aria-label",
+      i18n.t("character.slot", {
+        slot: label,
+        item: item ? itemName(items.get(item.id), item) : i18n.t("character.empty"),
+      }),
+    );
+    doll.append(b);
+    if (i === 13) {
+      if (item) {
+        b.innerHTML = '<canvas width="36" height="36"></canvas>';
+        icon(b.querySelector("canvas"), item.id);
+        tip(b, itemText(item) + "<div>" + esc(i18n.t("character.dismount")) + "</div>");
+      } else {
+        b.classList.add("empty");
+        tip(b, i18n.t("character.mountHelp"));
+      }
+      const toggle = () => {
+        $("#tip").hidden = true;
+        command("ToggleMount");
+      };
+      b.ondblclick = toggle;
+      b.oncontextmenu = (e) => {
+        e.preventDefault();
+        toggle();
+      };
+      return;
+    }
+    if (!item) {
+      b.classList.add("empty");
+      if (!body) b.innerHTML = '<span class="equipment-empty">' + esc(label) + "</span>";
+      tip(b, i18n.t("character.emptySlot", { slot: label }));
+      return;
+    }
+    if (!body) {
+      b.innerHTML = '<canvas width="36" height="36"></canvas>';
+      icon(b.querySelector("canvas"), item.id);
+    }
+    tip(b, itemText(item), item);
+    if (isExceptional(item) && !b.classList.contains("body-equipment"))
+      b.style.boxShadow = "inset 0 0 0 1px " + exceptionalColor(item);
+    if (![0, 1, 2].includes(i)) decorateEquipmentFlow(b, item);
+    const remove = () => {
+      $("#tip").hidden = true;
+      return command(mercenary ? "MercenaryUnequip" : "RemoveItem", {
+        Grid: "Inventory",
+        UniqueID: item.uid,
+        To: freeInventorySlot(state.me, item),
+      });
+    };
+    b.ondblclick = remove;
+    b.oncontextmenu = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      remove();
+    };
+  });
+  paperdoll(w.body.querySelector(".paperdoll"), m);
+
+  if (!mercenary) talismanSlot(w, m);
+  if (!mercenary) setupEquipmentManagement(w, "character");
+
+}
+
+function skillWindow(role = state.me, mount = null) {
+  let page = mount ? (mount.page || 0) : skillPage;
+  const m = role,
+    w = mount || makeWindow("skills", i18n.t("ui.5ab263b07c6c"), "skills-window"),
     size = 8,
     total = Math.max(1, Math.ceil(m.skills.length / size));
-  skillPage = Math.min(skillPage, total - 1);
+  page = Math.min(page, total - 1);
+  if (mount) mount.page = page; else skillPage = page;
   if (!m.skills.length) {
     w.body.textContent = i18n.t("skills.empty");
     return;
   }
   w.body.innerHTML = `<div class="skill-grid">${m.skills
-    .slice(skillPage * size, (skillPage + 1) * size)
+    .slice(page * size, (page + 1) * size)
     .map(
       (s) =>
-        `<div class="skill-row"><div class="skill-card"><canvas width="36" height="36" data-icon="${s.Spell}"></canvas><button class="skill-name" data-cast="${s.Spell}" >${esc(skillName(s.Spell, s.Info.Name))}</button><small class="skill-level" aria-label="${i18n.t("ui.830881e1fef3") + (s.EffectiveLevel ?? s.Level)}">${i18n.locale === "zh-CN" ? "" : i18n.t("ui.830881e1fef3")}${s.EffectiveLevel ?? s.Level}</small></div><small class="skill-details">${s.Spell === "Hydra" ? i18n.t("skill.hydra.local") : s.Spell === "SummonSpiritServant" ? i18n.t("skills.spiritGrowth") : s.Info.DreamBookProgression ? i18n.t("skills.bookGrowth") : i18n.t("ui.f9d0e51dfb4f") + s.Experience}${passiveSpells.has(s.Spell) ? "" : i18n.t("ui.d9d6d7b88ab4", { v0: skillCost(s.Info, s.EffectiveLevel ?? s.Level, m.stats) })}</small><div class="skill-binding">${passiveSpells.has(s.Spell) ? i18n.t("ui.e7597a3e1da4") : `<button data-bind="${s.Spell}">${s.Key ? "F" + s.Key : i18n.t("ui.f65aa18e2354")}</button>`}</div></div>`,
+        `<div class="skill-row"><div class="skill-card"><canvas width="36" height="36" data-icon="${s.Spell}"></canvas><button class="skill-name" data-cast="${s.Spell}" >${esc(skillName(s.Spell, s.Info.Name))}</button><small class="skill-level" aria-label="${i18n.t("ui.830881e1fef3") + (s.EffectiveLevel ?? s.Level)}">${i18n.locale === "zh-CN" ? "" : i18n.t("ui.830881e1fef3")}${s.EffectiveLevel ?? s.Level}</small></div><small class="skill-details">${s.Spell === "Hydra" ? i18n.t("skill.hydra.local") : s.Spell === "SummonSpiritServant" ? i18n.t("skills.spiritGrowth") : s.Info.DreamBookProgression ? i18n.t("skills.bookGrowth") : i18n.t("ui.f9d0e51dfb4f") + s.Experience}${passiveSpells.has(s.Spell) ? "" : i18n.t("ui.d9d6d7b88ab4", { v0: skillCost(s.Info, s.EffectiveLevel ?? s.Level, m.stats) })}</small><div class="skill-binding">${passiveSpells.has(s.Spell) ? i18n.t("ui.e7597a3e1da4") : m.isMercenary ? `<label><input type="checkbox" data-merc-skill="${s.Spell}" ${m.autoSkills === null || m.autoSkills.includes(s.Spell) ? "checked" : ""}>${mercenaryLocal("自动", "Auto", "Auto")}</label>` : `<button data-bind="${s.Spell}">${s.Key ? "F" + s.Key : i18n.t("ui.f65aa18e2354")}</button>`}</div></div>`,
     )
     .join(
       "",
-    )}</div><div class="skill-pages"><button data-page="-1" ${skillPage === 0 ? "disabled" : ""}>${i18n.t("ui.c9b9ae7a6144")}</button><span>${skillPage + 1} / ${total}</span><button data-page="1" ${skillPage === total - 1 ? "disabled" : ""}>${i18n.t("ui.8a8542f69648")}</button></div>`;
+    )}</div><div class="skill-pages"><button data-page="-1" ${page === 0 ? "disabled" : ""}>${i18n.t("ui.c9b9ae7a6144")}</button><span>${page + 1} / ${total}</span><button data-page="1" ${page === total - 1 ? "disabled" : ""}>${i18n.t("ui.8a8542f69648")}</button></div>`;
   w.body.querySelectorAll("[data-icon]").forEach((c) => {
     skillIcon(c, c.dataset.icon);
-    c.onclick = () => skillDetails(c.dataset.icon);
+    c.onclick = () => skillDetails(c.dataset.icon, undefined, m);
     c.tabIndex = 0;
     c.setAttribute("role", "button");
     c.setAttribute("aria-label", i18n.t("skills.view", { name: skillName(c.dataset.icon) }));
     c.onkeydown = (e) => {
       if (e.key === "Enter" || e.key === " ") {
         e.preventDefault();
-        skillDetails(c.dataset.icon);
+        skillDetails(c.dataset.icon, undefined, m);
       }
     };
   });
   w.body
     .querySelectorAll("[data-cast]")
-    .forEach((b) => (b.onclick = () => skillDetails(b.dataset.cast)));
+    .forEach((b) => (b.onclick = () => skillDetails(b.dataset.cast, undefined, m)));
   w.body.querySelectorAll("[data-page]").forEach(
     (b) =>
       (b.onclick = () => {
         bindingSpell = null;
-        skillPage += Number(b.dataset.page);
-        skillWindow();
+        page += Number(b.dataset.page);
+        if (mount) { mount.page = page; mount.onPage?.(page); } else skillPage = page;
+        skillWindow(m, mount);
       }),
   );
   w.body.querySelectorAll("[data-bind]").forEach(
@@ -4131,6 +4144,8 @@ function skillWindow() {
         say(i18n.t("ui.a083a3996ee3"));
       }),
   );
+
+  w.body.querySelectorAll("[data-merc-skill]").forEach(input => { input.onchange = () => mercenarySetSkill(input.dataset.mercSkill, input.checked); });
 }
 const passiveSpells = new Set([
   "Fencing",
@@ -5884,12 +5899,12 @@ function drawQuestMarker(a, p) {
   rememberActorHit(a, p, null, "!", -92);
 }
 // Show the effective rank and next effect without a separate rank selector.
-function skillDetails(spell, mount) {
-  const s = state.me.skills.find((s) => s.Spell === spell);
+function skillDetails(spell, mount, role = state.me) {
+  const s = role.skills.find((s) => s.Spell === spell);
   if (!s) return;
   pauseControl();
   const d = s.Info,
-    me = state.me,
+    me = role,
     effective = s.EffectiveLevel ?? s.Level,
     native = !!d.DreamBookProgression;
   const w = mount || makeWindow("skill-detail", skillName(spell), "native-skill-window");
@@ -539054,39 +539069,148 @@ function mercenaryError(key) {
 
 const mercenaryLocal = (zh, en, es) =>
   i18n.locale === "zh-CN" ? zh : i18n.locale === "es" ? es : en;
+let mercenaryPage = "equipment",
+  mercenarySkillPage = 0,
+  mercenaryWindowStamp = "";
 const mercenaryButton = document.createElement("button");
 mercenaryButton.id = "mercenary-launch";
 mercenaryButton.textContent = mercenaryText("title");
-mercenaryButton.onclick = openMercenary;
+mercenaryButton.onclick = () => openMercenary();
 utilityActionHost().append(mercenaryButton);
 const mercenaryStyle = document.createElement("style");
 mercenaryStyle.textContent = `
-.mercenary-window{width:min(640px,94vw)!important;max-height:85vh}
-.mercenary-window .body{max-height:71vh;overflow:auto;padding:12px!important;font:14px/1.5 system-ui}
+.mercenary-window{width:min(610px,94vw)!important;max-height:88vh}
+.mercenary-window .body{max-height:72vh;overflow:auto;padding:10px!important}
+.mercenary-tabs{display:flex;flex-wrap:wrap;gap:4px;padding-bottom:8px;border-bottom:1px solid #756649;margin-bottom:8px;position:sticky;top:0;z-index:2;background:#11140f}
+html[data-controls=mobile] #win-mercenary{padding-top:56px!important}
+.mercenary-tabs button,.mercenary-settings button,.mercenary-contract button,.mercenary-bag{min-height:36px;padding:4px 10px;margin:3px;white-space:normal}
+.mercenary-tabs [aria-selected=true]{outline:1px solid #e8c776;color:#ffe9ac;background:#443a24}
+.mercenary-panel{min-width:0}.mercenary-panel .char-layout{min-width:0}
+.mercenary-panel.skills-window{width:auto;height:auto;position:static;background:none;padding:0;border:0}
+.mercenary-panel.skills-window .skill-grid{min-height:0}
 .mercenary-window fieldset{margin:10px 0;padding:8px;border:1px solid #756649}
-.mercenary-window button,.mercenary-window select,.mercenary-window input[type=number]{min-height:38px;margin:4px;padding:4px 8px;max-width:100%;box-sizing:border-box}
-.mercenary-window label{display:inline-flex;align-items:center;gap:5px;margin:4px 8px 4px 0}
+.mercenary-window label{display:inline-flex;align-items:center;gap:5px;margin:5px 8px 5px 0}
 .mercenary-window input[type=checkbox]{width:18px;height:18px}
-.mercenary-equipment{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:5px}
-.mercenary-equipment button{white-space:normal;overflow-wrap:anywhere;min-height:52px}
-.mercenary-status{display:flex;align-items:center;gap:12px}
-.mercenary-portrait{display:grid;place-items:center;flex:none;width:48px;height:58px;background:#28231b;border:1px solid #ab9464;font:bold 24px system-ui;color:#e8d49a}
-.mercenary-vitals{flex:1;min-width:0}.mercenary-vitals meter{display:block;width:100%;height:14px}
-#mercenary-hud{position:absolute;left:12px;top:145px;z-index:11;width:160px;padding:6px;border:1px solid #756649;background:#171817e8;color:#e8d49a;font:12px system-ui;text-align:left}
-#mercenary-hud[hidden]{display:none}#mercenary-hud meter{display:block;width:100%;height:10px}
-html[data-controls=mobile] #mercenary-hud{top:105px;left:8px;width:126px;min-height:48px}
+.mercenary-settings input[type=number]{width:65px;min-height:36px}.mercenary-contract select{min-height:36px;max-width:100%}
+#mercenary-hud{position:absolute;left:12px;top:12px;z-index:12;display:flex;gap:8px;align-items:flex-start;padding:0;border:0;background:none;color:#eee;font:14px/1.4 system-ui;text-align:left;transform:none;box-shadow:none}
+#mercenary-hud[hidden]{display:none!important}
+#mercenary-hud .m2-face,.mercenary-player-vitals .m2-face{position:relative;flex:none;width:46px;height:46px;border-radius:50%;border:2px solid #b88a3a;background:radial-gradient(circle at 50% 35%,#7a5b3a,#2a1d12);display:grid;place-items:center;box-shadow:0 2px 6px #0009}
+#mercenary-hud .m2-face b,.mercenary-player-vitals .m2-face b{font:900 19px/1 system-ui;color:#f3d48b}
+#mercenary-hud .m2-face>i,.mercenary-player-vitals .m2-face>i{position:absolute;right:-7px;bottom:-5px;min-width:22px;padding:0 4px;border-radius:9px;background:#1a1307;border:1px solid #b88a3a;color:#f3d48b;font:700 11px/17px system-ui;font-style:normal;text-align:center}
+#mercenary-hud .m2-bars,.mercenary-player-vitals .m2-bars{display:flex;flex-direction:column;gap:4px;padding-top:1px;width:var(--mercenary-bar-width,140px)}
+#mercenary-hud .m2-nm,.mercenary-player-vitals .m2-nm{font:600 12.5px/1.2 system-ui;text-shadow:0 1px 2px #000;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#mercenary-hud .m2-bar,.mercenary-player-vitals .m2-bar{position:relative;width:100%;height:15px;border-radius:3px;background:#000a;border:1px solid #ffffff1f;overflow:hidden;box-sizing:border-box}
+#mercenary-hud .m2-bar.mp,.mercenary-player-vitals .m2-bar.mp{height:11px}
+#mercenary-hud .m2-bar u,.mercenary-player-vitals .m2-bar u{position:absolute;left:0;top:0;bottom:0;background:linear-gradient(#e0533e,#9e2617);transition:width .2s}
+#mercenary-hud .m2-bar.mp u,.mercenary-player-vitals .m2-bar.mp u{background:linear-gradient(#5a8cf0,#2347a3)}
+#mercenary-hud .m2-bar em,.mercenary-player-vitals .m2-bar em{position:absolute;inset:0;font:600 10.5px/14px system-ui;font-style:normal;text-align:center;text-shadow:0 1px 1px #000}
+#mercenary-hud .m2-bar.mp em,.mercenary-player-vitals .m2-bar.mp em{font-size:9.5px;line-height:10px}
+#mercenary-hud small{max-width:140px;font:11px/1.3 system-ui;color:#ffd47c;white-space:normal}
+html[data-mercenary-active] #m2 .m2-vit .m2-bars{width:var(--mercenary-bar-width,140px)}
+html[data-mercenary-active] #m2 .m2-vit .m2-bar{width:100%}
+#m2 .m2-hud #mercenary-hud{pointer-events:auto;left:max(12px,var(--m2-sl,0px));top:max(8px,var(--m2-st,0px))}
+html[data-mercenary-active] #m2 .m2-vit:not(#mercenary-hud){left:calc(max(12px,var(--m2-sl,0px)) + var(--mercenary-card-width) + 8px);width:var(--mercenary-card-width);flex-wrap:wrap}
+html[data-mercenary-active] #m2 .m2-vit:not(#mercenary-hud)>#buff-effects{flex-basis:100%;margin-left:0;max-width:100%}
+html[data-mercenary-active] #mobile-root .mobile-status{flex:none;margin-left:calc(var(--mercenary-card-width) + 8px);width:var(--mercenary-card-width)}
+#mobile-root .mobile-top #mercenary-hud{left:0;top:0;padding:0;border:0;background:none;width:var(--mercenary-card-width)}
+html[data-mercenary-active] #mobile-root .mobile-top{align-items:flex-start}
+html[data-mercenary-active][data-ui=m2] :is(#novice-guide,#quest-tracker){top:calc(max(8px,var(--m2-st,0px)) + max(50px,var(--mercenary-hud-height,50px)) + 12px)}
+html[data-mercenary-active][data-controls=mobile]:not([data-ui=m2]) :is(#novice-guide,#quest-tracker){top:calc(max(4px,env(safe-area-inset-top)) + var(--mercenary-hud-height,62px) + 12px)}
+html[data-mercenary-active]:not([data-controls=mobile]) :is(#win-character,#win-mercenary,#novice-guide,#quest-tracker){top:max(80px,calc(var(--mercenary-hud-height,50px) + 24px))}
+html[data-mercenary-active] #mobile-root .mercenary-player-vitals{padding:0;background:none}
+.mercenary-player-vitals{display:flex!important;gap:8px;align-items:flex-start;width:var(--mercenary-card-width);flex:none;white-space:normal!important;overflow:visible!important}
 #stage:has(#entry:not([hidden])) #mercenary-hud{display:none}
 `;
 document.head.append(mercenaryStyle);
 const mercenaryHud = document.createElement("button");
 mercenaryHud.id = "mercenary-hud";
+mercenaryHud.className = "m2-vit";
 mercenaryHud.hidden = true;
-mercenaryHud.onclick = openMercenary;
+mercenaryHud.onclick = () => openMercenary();
 $("#stage").append(mercenaryHud);
-function mercenaryStatusHtml(m) {
+
+function mercenaryRecipient() {
+  return !!state?.me?.mercenary && !!$("#win-mercenary");
+}
+function mercenaryArrangeWindows() {
+  if (mobileMode) return;
+  const merc = $("#win-mercenary"),
+    bag = $("#win-bag");
+  if (!merc || !bag || screen.w < merc.offsetWidth + bag.offsetWidth + 36)
+    return;
+  const overlap =
+    merc.offsetLeft < bag.offsetLeft + bag.offsetWidth &&
+    bag.offsetLeft < merc.offsetLeft + merc.offsetWidth;
+  if (!overlap) return;
+  Object.assign(bag.style, {
+    left: "12px",
+    top: "70px",
+    right: "auto",
+    transform: "none",
+  });
+  Object.assign(merc.style, {
+    left: bag.offsetWidth + 24 + "px",
+    top: Math.max(80, mercenaryHud.offsetHeight + 24) + "px",
+    right: "auto",
+    transform: "none",
+  });
+}
+function mercenaryItemAction(item) {
+  if (!state?.me?.mercenary || !item) return null;
+  const d = items.get(item.id);
+  if (d?.Type === "Book")
+    return mercenaryLocal(
+      "给佣兵使用",
+      "Use for mercenary",
+      "Usar con mercenario",
+    );
+  if (d && d.Type in equipSlots && d.Type !== "Mount")
+    return mercenaryLocal(
+      "给佣兵装备",
+      "Equip mercenary",
+      "Equipar mercenario",
+    );
+  return null;
+}
+async function mercenaryUseItem(item, preferredSlot) {
+  const r = state?.me,
+    m = r?.mercenary,
+    d = item && items.get(item.id);
+  if (
+    !m ||
+    !mercenaryItemAction(item) ||
+    !r.inventory.some((i) => i?.uid === item.uid)
+  )
+    return false;
+  let to = d.DreamType === 6 ? 14 : equipSlots[d.Type];
+  if (["Ring", "Bracelet"].includes(d.Type)) {
+    if ([to, to + 1].includes(preferredSlot)) to = preferredSlot;
+    else if (m.equipment[to]) to++;
+  }
+  const ok = await command(
+    d.Type === "Book" ? "MercenaryLearn" : "MercenaryEquip",
+    { UniqueID: item.uid, To: to },
+  );
+  if (ok && state.me?.id === r.id && $("#win-mercenary")) openMercenary();
+  return ok;
+}
+async function mercenarySetSkill(spell, enabled) {
+  const m = state?.me?.mercenary;
+  if (!m) return;
+  const selected = new Set(m.autoSkills ?? m.skills.map((s) => s.Spell));
+  if (enabled) selected.add(spell);
+  else selected.delete(spell);
+  const ok = await command("MercenarySettings", {
+    ...m.potionSettings,
+    skills: [...selected],
+    inheritPotions: m.potionSettings === null,
+  });
+  if (ok && $("#win-mercenary")) openMercenary();
+}
+function mercenarySupplyWarning(m) {
   const owner = state?.me,
     cfg = m.assist || m.potionSettings || owner?.assist;
-  const missingPotion =
+  const missing =
     !m.dead &&
     ["hp", "mp"].some((kind, key) => {
       const stat = kind.toUpperCase();
@@ -539103,7 +539227,7 @@ function mercenaryStatusHtml(m) {
         )
       );
     });
-  const warning = missingPotion
+  return missing
     ? mercenaryLocal(
         "药品不足，请检查主角快捷栏和背包。",
         "Potions missing: check your hotkeys and bag.",
@@ -539116,60 +539240,151 @@ function mercenaryStatusHtml(m) {
           "Faltan componentes de hechizos en tu bolsa.",
         )
       : "";
-  return `<span>${esc(jobs[m.job])} · Lv.${m.level} · ${esc(
-    m.dead
-      ? mercenaryLocal("已死亡", "Dead", "Muerto")
-      : m.mode === "rest"
-        ? mercenaryLocal("休息", "Rest", "Descanso")
-        : m.mode === "follow"
-          ? mercenaryLocal("跟随", "Follow", "Seguir")
-          : mercenaryLocal("协战", "Assist", "Combatir"),
-  )}</span>
-    <span>HP ${Math.ceil(m.hp)}/${m.maxHP}</span><meter aria-label="HP" min="0" max="${Math.max(1, m.maxHP)}" value="${Math.max(0, m.hp)}"></meter>
-    <span>MP ${Math.ceil(m.mp)}/${m.maxMP}</span><meter aria-label="MP" min="0" max="${Math.max(1, m.maxMP)}" value="${Math.max(0, m.mp)}"></meter>${warning ? `<small role="status">${esc(warning)}</small>` : ""}`;
+}
+function mercenaryVitalsHtml(m, player = false) {
+  const bar = (kind, max, label) =>
+    `<div class="m2-bar ${kind}" role="progressbar" aria-label="${esc(label)}" aria-valuemin="0" aria-valuemax="${Math.max(1, m[max])}" aria-valuenow="${Math.max(0, m[kind])}"><u style="width:${Math.max(0, Math.min(100, m[max] ? (m[kind] * 100) / m[max] : 0))}%"></u><em>${Math.ceil(m[kind])} / ${m[max]}</em></div>`;
+  const title = player
+    ? m.name
+    : mercenaryText("title") +
+      " · " +
+      jobs[m.job] +
+      (m.dead ? " · " + mercenaryLocal("死亡", "Dead", "Muerto") : "");
+  const warning = player ? "" : mercenarySupplyWarning(m);
+  return `<div class="m2-face"><b>${esc(jobs[m.job].slice(0, 1))}</b><i>${m.level}</i></div><div class="m2-bars"><div class="m2-nm">${esc(title)}</div>${bar("hp", "maxHP", player ? "HP" : mercenaryText("title") + " HP")}${bar("mp", "maxMP", player ? "MP" : mercenaryText("title") + " MP")}${warning ? `<small role="status">${esc(warning)}</small>` : ""}</div>`;
+}
+function mercenaryPlayerStatus(el, role) {
+  el.classList.toggle("mercenary-player-vitals", !!role.mercenary);
+  if (!role.mercenary) return false;
+  const html = mercenaryVitalsHtml(role, true);
+  if (el.innerHTML !== html) el.innerHTML = html;
+  return true;
+}
+function mercenaryStamp(m) {
+  return JSON.stringify([
+    m.id,
+    m.level,
+    m.dead,
+    m.mode,
+    m.equipment,
+    m.stats,
+    m.skills.map((s) => [s.Spell, s.Level, s.Experience, s.EffectiveLevel]),
+    m.autoSkills,
+    m.potionSettings,
+  ]);
 }
 function syncMercenaryStatus() {
-  const m = state?.me?.mercenary;
+  const m = state?.stage === "Game" ? state.me?.mercenary : null;
   mercenaryHud.hidden = !m;
+  document.documentElement.toggleAttribute("data-mercenary-active", !!m);
   if (!m) return;
-  const html = mercenaryStatusHtml(m);
+  const html = mercenaryVitalsHtml(m);
   if (mercenaryHud.innerHTML !== html) mercenaryHud.innerHTML = html;
-  const vitals = document.querySelector("#win-mercenary [data-merc-vitals]");
-  if (vitals && vitals.innerHTML !== html) vitals.innerHTML = html;
-  const revive = document.querySelector("#win-mercenary [data-merc-revive]");
-  if (revive) revive.disabled = !m.dead;
+  const native = mobile
+    ? document.querySelector(
+        document.documentElement.dataset.ui === "m2"
+          ? "#m2 .m2-vit:not(#mercenary-hud)"
+          : "#mobile-root .mobile-vitals",
+      )
+    : null;
+  const host = native?.closest(".m2-hud,.mobile-top") || $("#stage");
+  if (mercenaryHud.parentElement !== host) host.append(mercenaryHud);
+  const legacy = native?.closest(".mobile-top");
+  const controlsWidth = legacy
+    ? [...legacy.children].filter((el) => el.tagName === "BUTTON" && el !== mercenaryHud)
+        .reduce((sum, el) => sum + el.offsetWidth + 6, 0)
+    : 0;
+  const width = mobile
+    ? Math.max(40, Math.min(140, (host.clientWidth - controlsWidth - 40) / 2 - 58))
+    : 140;
+  const style = document.documentElement.style;
+  style.setProperty("--mercenary-bar-width", width + "px");
+  style.setProperty("--mercenary-card-width", width + 58 + "px");
+  style.setProperty("--mercenary-hud-height", mercenaryHud.offsetHeight + "px");
+  if (
+    $("#win-mercenary") &&
+    mercenaryStamp(m) !== mercenaryWindowStamp &&
+    !document.activeElement?.matches('#win-mercenary input[type="number"]')
+  )
+    openMercenary();
 }
 setInterval(syncMercenaryStatus, 250);
-function openMercenary() {
+
+function openMercenary(view) {
   if (!state?.me) return;
   pauseControl();
   const r = state.me,
-    m = r.mercenary;
+    m = r.mercenary,
+    t = mercenaryLocal;
+  if (typeof view !== "string") view = mercenaryPage;
+  if (!m) view = "contract";
+  mercenaryPage = view;
+  if (m) mercenaryWindowStamp = mercenaryStamp(m);
   const w = makeWindow(
     "mercenary",
     mercenaryText("title"),
-    "assist-window mercenary-window",
+    "character-window mercenary-window",
   );
-  const t = mercenaryLocal;
-  const label = (zh, en, es) => esc(t(zh, en, es));
-  const jobOptions = Object.keys(jobs)
-    .filter((j) => ["Warrior", "Wizard", "Taoist"].includes(j))
-    .map(
-      (j) =>
-        `<option value="${j}" ${m?.job === j ? "selected" : ""}>${esc(jobs[j])}</option>`,
-    )
-    .join("");
-  const hire = `<fieldset><legend>${label(m ? "更换佣兵" : "雇佣佣兵", m ? "Replace mercenary" : "Hire mercenary", m ? "Reemplazar mercenario" : "Contratar mercenario")}</legend>
-    <p>${label("城镇安全区 · 人物20级 · 20万金币 · 每角色一名", "Town safe zone · Level 20 · 200,000 gold · One per character", "Zona segura de ciudad · Nivel 20 · 200.000 de oro · Uno por personaje")}</p>
-    ${m ? `<label><input type="checkbox" data-merc-confirm>${label("确认更换：原佣兵技能将清空，须先卸空装备。", "Replace and reset learned skills; remove all equipment first.", "Reemplazar y perder las habilidades aprendidas; retira primero todo el equipo.")}</label>` : ""}
-    <select data-merc-job aria-label="${label("佣兵职业", "Mercenary class", "Clase del mercenario")}">${jobOptions}</select>
-    <button data-merc-hire>${label(m ? "支付20万更换" : "支付20万雇佣", m ? "Replace: 200,000 gold" : "Hire: 200,000 gold", m ? "Reemplazar: 200.000 de oro" : "Contratar: 200.000 de oro")}</button></fieldset>`;
-  w.body.innerHTML = `${
-    m
-      ? `<div class="mercenary-status"><span class="mercenary-portrait" aria-hidden="true">${esc(jobs[m.job].slice(0, 1))}</span><div class="mercenary-vitals" data-merc-vitals>${mercenaryStatusHtml(m)}</div></div>
-    <p>${label("等级始终跟随主角；死亡保留装备和技能，重新登录不会复活。", "Level always matches yours. Death retains equipment and skills; reloading does not revive.", "Su nivel siempre coincide con el tuyo. Conserva equipo y habilidades al morir; recargar no lo revive.")}</p>
-    <button data-merc-revive ${m.dead ? "" : "disabled"}>${label("城镇复活：10万金币", "Revive in town: 100,000 gold", "Revivir en ciudad: 100.000 de oro")}</button>
-    <fieldset><legend>${label("行动指令", "Orders", "Órdenes")}</legend>${[
+  const tabs = [
+    ["equipment", t("装备", "Equipment", "Equipo")],
+    ["skills", t("技能", "Skills", "Habilidades")],
+    ["settings", t("行动与补给", "Orders & supplies", "Órdenes y suministros")],
+    ["contract", t("雇佣与复活", "Hire & revive", "Contratar y revivir")],
+  ];
+  w.body.innerHTML = `<nav class="mercenary-tabs" role="tablist">${tabs.map(([id, label]) => `<button role="tab" id="mercenary-tab-${id}" aria-controls="mercenary-panel" aria-selected="${view === id}" data-merc-tab="${id}" ${!m && id !== "contract" ? "disabled" : ""}>${esc(label)}</button>`).join("")}</nav><div id="mercenary-panel" class="mercenary-panel" role="tabpanel" aria-labelledby="mercenary-tab-${view}"></div><p data-merc-message role="status"></p>`;
+  const panel = w.body.querySelector(".mercenary-panel"),
+    q = (s) => w.body.querySelector(s);
+  w.body
+    .querySelectorAll("[data-merc-tab]")
+    .forEach((b) => (b.onclick = () => openMercenary(b.dataset.mercTab)));
+  const act = async (type, data, next = view) => {
+    if (state.me?.id !== r.id) return;
+    const buttons = [...w.body.querySelectorAll("button")].map((b) => [
+      b,
+      b.disabled,
+    ]);
+    buttons.forEach(([b]) => (b.disabled = true));
+    try {
+      if (await command(type, data)) openMercenary(next);
+    } finally {
+      if (document.contains(w.body))
+        buttons.forEach(([b, disabled]) => (b.disabled = disabled));
+    }
+  };
+  if (view === "equipment" || view === "skills") {
+    const hint = document.createElement("p");
+    hint.textContent = mobile
+      ? t(
+          "在背包点击物品，在详情中选择给佣兵装备或使用。",
+          "Tap an item in your bag, then choose the mercenary action.",
+          "Toca un objeto de tu bolsa y elige la acción del mercenario.",
+        )
+      : t(
+          "本窗口打开时，背包右键装备或技能书默认给佣兵；关闭后给人物。",
+          "While this window is open, right-click equipment or books in your bag to give them to your mercenary.",
+          "Con esta ventana abierta, el clic derecho en equipo o libros de tu bolsa se aplica al mercenario.",
+        );
+    panel.before(hint);
+    const bag = document.createElement("button");
+    bag.className = "mercenary-bag";
+    bag.dataset.mercBag = "";
+    bag.textContent = t("打开背包", "Open bag", "Abrir bolsa");
+    bag.onclick = () => openWindow("bag", true);
+    panel.before(bag);
+    if (view === "equipment")
+      renderCharacterPanel({ body: panel, el: w.el }, m, true);
+    else {
+      panel.classList.add("skills-window");
+      skillWindow(m, {
+        body: panel,
+        el: w.el,
+        page: mercenarySkillPage,
+        onPage: (p) => (mercenarySkillPage = p),
+      });
+    }
+  } else if (view === "settings") {
+    panel.classList.add("mercenary-settings");
+    panel.innerHTML = `<fieldset><legend>${esc(t("行动指令", "Orders", "Órdenes"))}</legend>${[
       ["assist", t("协战", "Assist", "Combatir")],
       [
         "follow",
@@ -539178,164 +539393,58 @@ function openMercenary() {
       ["rest", t("原地休息", "Rest here", "Descansar aquí")],
     ]
       .map(
-        ([mode, name]) =>
-          `<button data-merc-mode="${mode}" aria-pressed="${m.mode === mode}">${esc(name)}</button>`,
+        ([mode, label]) =>
+          `<button data-merc-mode="${mode}" aria-pressed="${m.mode === mode}">${esc(label)}</button>`,
       )
-      .join("")}</fieldset>
-    <fieldset><legend>${label("佣兵装备 · 点击卸下至玩家背包", "Equipment · Click to return to your bag", "Equipo · Pulsa para devolverlo a tu bolsa")}</legend><div class="mercenary-equipment" data-merc-equipment></div>
-    <select data-merc-item aria-label="${label("玩家装备", "Your equipment", "Tu equipo")}"></select><select data-merc-slot aria-label="${label("装备位置", "Equipment slot", "Ranura de equipo")}"></select><button data-merc-equip>${label("给佣兵穿戴", "Equip mercenary", "Equipar mercenario")}</button></fieldset>
-    <fieldset><legend>${label("技能学习", "Learn skills", "Aprender habilidades")}</legend><p>${label("消耗玩家背包中的技能书，沿用职业和等级要求。", "Consumes a book from your bag, with normal class and level requirements.", "Consume un libro de tu bolsa y respeta los requisitos de clase y nivel.")}</p>
-    <select data-merc-book aria-label="${label("技能书", "Skill book", "Libro de habilidades")}"></select><button data-merc-learn>${label("学习／升级", "Learn / upgrade", "Aprender / mejorar")}</button></fieldset>
-    <fieldset><legend>${label("自动施法 · 无需绑定快捷键", "Automatic skills · No hotkeys required", "Habilidades automáticas · Sin atajos")}</legend>
-    ${m.skills.length ? m.skills.map((s) => `<label><input type="checkbox" data-merc-skill="${esc(s.Spell)}" ${m.autoSkills === null || m.autoSkills.includes(s.Spell) ? "checked" : ""}>${esc(skillName(s.Spell, s.Spell))} Lv.${s.Level}</label>`).join("") : label("尚未学习技能。", "No skills learned yet.", "Aún no ha aprendido habilidades.")}</fieldset>
-    <fieldset><legend>${label("自动吃药", "Automatic potions", "Pociones automáticas")}</legend><p>${label("消耗主角快捷栏配置的药品，主角优先；符纸、毒粉等施法耗材同样使用主角背包。", "Uses your potion hotkey items, player first. Spell reagents also come from your bag.", "Usa las pociones de tus atajos, con prioridad para ti. Los componentes también salen de tu bolsa.")}</p>
-    <label><input type="checkbox" data-merc-inherit ${m.potionSettings === null ? "checked" : ""}>${label("沿用主角喝药设置", "Use your potion settings", "Usar tus ajustes de pociones")}</label>
-    ${["hp", "mp"]
+      .join(
+        "",
+      )}</fieldset><fieldset><legend>${esc(t("自动吃药", "Automatic potions", "Pociones automáticas"))}</legend><p>${esc(t("消耗主角快捷栏配置的药品，主角优先；施法耗材同样使用主角背包。", "Uses your potion hotkey items, player first. Spell reagents also come from your bag.", "Usa las pociones de tus atajos con prioridad para ti. Los componentes salen de tu bolsa."))}</p><label><input type="checkbox" data-merc-inherit ${m.potionSettings === null ? "checked" : ""}>${esc(t("沿用主角喝药设置", "Use your potion settings", "Usar tus ajustes de pociones"))}</label>${[
+      "hp",
+      "mp",
+    ]
       .map((kind) => {
         const cfg = m.potionSettings ?? r.assist ?? {};
         return `<label><input type="checkbox" data-merc-potion="${kind}" ${cfg[kind + "Enabled"] ? "checked" : ""}>${kind.toUpperCase()} &lt; <input type="number" min="1" max="99" value="${cfg[kind + "Percent"] ?? (kind === "hp" ? 70 : 30)}" data-merc-percent="${kind}">%</label>`;
       })
-      .join("")}</fieldset>
-    <button data-merc-save>${label("保存技能和吃药设置", "Save skill and potion settings", "Guardar habilidades y pociones")}</button>`
-      : ""
-  }${hire}<p role="status" data-merc-message></p>`;
-  const q = (s) => w.body.querySelector(s);
-  const act = async (type, data) => {
-    if (state.me?.id !== r.id) return;
-    const buttons = [...w.body.querySelectorAll("button")].map((b) => [
-      b,
-      b.disabled,
-    ]);
-    buttons.forEach(([b]) => (b.disabled = true));
-    try {
-      if (await command(type, data)) openMercenary();
-    } finally {
-      if (document.contains(w.body)) {
-        buttons.forEach(([b, disabled]) => (b.disabled = disabled));
-        syncMercenaryStatus();
-      }
-    }
-  };
-  q("[data-merc-hire]").onclick = () => {
-    if (m && !q("[data-merc-confirm]").checked) {
-      q("[data-merc-message]").textContent = t(
-        "请勾选确认更换。",
-        "Confirm replacement first.",
-        "Confirma primero el reemplazo.",
+      .join(
+        "",
+      )}</fieldset><button data-merc-save>${esc(t("保存补给设置", "Save supply settings", "Guardar suministros"))}</button>`;
+    panel
+      .querySelectorAll("[data-merc-mode]")
+      .forEach(
+        (b) =>
+          (b.onclick = () =>
+            act("MercenaryMode", { mode: b.dataset.mercMode })),
       );
-      return;
-    }
-    act("MercenaryHire", { job: q("[data-merc-job]").value });
-  };
-  if (!m) return;
-  q("[data-merc-revive]").onclick = () => act("MercenaryRevive", {});
-  w.body
-    .querySelectorAll("[data-merc-mode]")
-    .forEach(
-      (b) =>
-        (b.onclick = () => act("MercenaryMode", { mode: b.dataset.mercMode })),
-    );
-  const slotNames = [
-    t("武器", "Weapon", "Arma"),
-    t("衣服", "Armour", "Armadura"),
-    t("头盔", "Helmet", "Casco"),
-    t("护符", "Talisman", "Talismán"),
-    t("项链", "Necklace", "Collar"),
-    t("左手镯", "Left bracelet", "Brazalete izquierdo"),
-    t("右手镯", "Right bracelet", "Brazalete derecho"),
-    t("左戒指", "Left ring", "Anillo izquierdo"),
-    t("右戒指", "Right ring", "Anillo derecho"),
-    t("符／毒", "Reagent", "Componente"),
-    t("腰带", "Belt", "Cinturón"),
-    t("靴子", "Boots", "Botas"),
-    t("宝石", "Stone", "Piedra"),
-    "",
-    t("特殊装备", "Special equipment", "Equipo especial"),
-  ];
-  for (let slot = 0; slot < m.equipment.length; slot++) {
-    if (slot === 13) continue;
-    const item = m.equipment[slot],
-      b = document.createElement("button");
-    b.dataset.mercUnequip = String(slot);
-    b.disabled = !item;
-    b.textContent =
-      slotNames[slot] +
-      ": " +
-      (item ? itemName(items.get(item.id)) : t("空", "Empty", "Vacío"));
-    if (item) {
-      tip(b, itemText(item), item);
-      b.onclick = () => {
-        const to = freeInventorySlot(r, item);
-        if (to < 0) {
-          q("[data-merc-message]").textContent = t(
-            "背包已满。",
-            "Your bag is full.",
-            "Tu bolsa está llena.",
-          );
-          return;
-        }
-        act("MercenaryUnequip", { UniqueID: item.uid, To: to });
-      };
-    }
-    q("[data-merc-equipment]").append(b);
+    q("[data-merc-save]").onclick = () =>
+      act("MercenarySettings", {
+        skills: m.autoSkills ?? m.skills.map((s) => s.Spell),
+        inheritPotions: q("[data-merc-inherit]").checked,
+        hpEnabled: q('[data-merc-potion="hp"]').checked,
+        mpEnabled: q('[data-merc-potion="mp"]').checked,
+        hpPercent: Number(q('[data-merc-percent="hp"]').value),
+        mpPercent: Number(q('[data-merc-percent="mp"]').value),
+      });
+  } else {
+    panel.classList.add("mercenary-contract");
+    panel.innerHTML = `${m ? `<p>${esc(jobs[m.job])} · Lv.${m.level} · ${esc(m.dead ? t("已死亡", "Dead", "Muerto") : t("存活", "Alive", "Vivo"))}</p><button data-merc-revive ${m.dead ? "" : "disabled"}>${esc(t("城镇复活：10万金币", "Revive in town: 100,000 gold", "Revivir en ciudad: 100.000 de oro"))}</button>` : ""}<fieldset><legend>${esc(t(m ? "更换佣兵" : "雇佣佣兵", m ? "Replace mercenary" : "Hire mercenary", m ? "Reemplazar mercenario" : "Contratar mercenario"))}</legend><p>${esc(t("城镇安全区 · 人物20级 · 20万金币 · 每角色一名", "Town safe zone · Level 20 · 200,000 gold · One per character", "Zona segura de ciudad · Nivel 20 · 200.000 de oro · Uno por personaje"))}</p>${m ? `<label><input type="checkbox" data-merc-confirm>${esc(t("确认更换：原佣兵技能将清空，须先卸空装备。", "Replace and reset learned skills; remove all equipment first.", "Reemplazar y perder las habilidades; retira primero el equipo."))}</label>` : ""}<select data-merc-job aria-label="${esc(t("佣兵职业", "Mercenary class", "Clase del mercenario"))}">${["Warrior", "Wizard", "Taoist"].map((job) => `<option value="${job}" ${m?.job === job ? "selected" : ""}>${esc(jobs[job])}</option>`).join("")}</select><button data-merc-hire>${esc(t(m ? "支付20万更换" : "支付20万雇佣", m ? "Replace: 200,000 gold" : "Hire: 200,000 gold", m ? "Reemplazar: 200.000 de oro" : "Contratar: 200.000 de oro"))}</button></fieldset>`;
+    if (m) q("[data-merc-revive]").onclick = () => act("MercenaryRevive", {});
+    q("[data-merc-hire]").onclick = () => {
+      if (m && !q("[data-merc-confirm]").checked) {
+        q("[data-merc-message]").textContent = t(
+          "请勾选确认更换。",
+          "Confirm replacement first.",
+          "Confirma primero el reemplazo.",
+        );
+        return;
+      }
+      return act(
+        "MercenaryHire",
+        { job: q("[data-merc-job]").value },
+        "equipment",
+      );
+    };
   }
-  const equipment = r.inventory.filter(
-    (i) =>
-      i &&
-      items.get(i.id)?.Type in equipSlots &&
-      items.get(i.id).Type !== "Mount",
-  );
-  q("[data-merc-item]").innerHTML = equipment
-    .map(
-      (i) =>
-        `<option value="${i.uid}">${esc(itemName(items.get(i.id)))}</option>`,
-    )
-    .join("");
-  const updateSlots = () => {
-    const i = equipment.find(
-        (i) => i.uid === Number(q("[data-merc-item]").value),
-      ),
-      d = i && items.get(i.id);
-    let slots = d ? (d.DreamType === 6 ? [14] : [equipSlots[d.Type]]) : [];
-    if (d?.Type === "Bracelet") slots = [5, 6];
-    if (d?.Type === "Ring") slots = [7, 8];
-    q("[data-merc-slot]").innerHTML = slots
-      .map(
-        (s) =>
-          `<option value="${s}" ${!m.equipment[s] ? "selected" : ""}>${esc(slotNames[s])}</option>`,
-      )
-      .join("");
-  };
-  q("[data-merc-item]").onchange = updateSlots;
-  updateSlots();
-  q("[data-merc-equip]").disabled = !equipment.length;
-  q("[data-merc-equip]").onclick = () =>
-    act("MercenaryEquip", {
-      UniqueID: Number(q("[data-merc-item]").value),
-      To: Number(q("[data-merc-slot]").value),
-    });
-  q("[data-merc-book]").innerHTML = r.inventory
-    .filter((i) => i && items.get(i.id)?.Type === "Book")
-    .map(
-      (i) =>
-        `<option value="${i.uid}">${esc(itemName(items.get(i.id)))} ×${i.count}</option>`,
-    )
-    .join("");
-  q("[data-merc-learn]").disabled =
-    !q("[data-merc-book]").options.length || m.dead;
-  q("[data-merc-learn]").onclick = () =>
-    act("MercenaryLearn", { UniqueID: Number(q("[data-merc-book]").value) });
-  q("[data-merc-save]").onclick = () =>
-    act("MercenarySettings", {
-      skills: [...w.body.querySelectorAll("[data-merc-skill]:checked")].map(
-        (n) => n.dataset.mercSkill,
-      ),
-      inheritPotions: q("[data-merc-inherit]").checked,
-      hpEnabled: q('[data-merc-potion="hp"]').checked,
-      mpEnabled: q('[data-merc-potion="mp"]').checked,
-      hpPercent: Number(q('[data-merc-percent="hp"]').value),
-      mpPercent: Number(q('[data-merc-percent="mp"]').value),
-    });
 }
 
 
@@ -546626,6 +546735,9 @@ async function bootMobile() {
     actorName,
     petPortrait: drawPetPortrait,
     itemDef: (id) => items.get(id),
+    mercenaryAction: mercenaryItemAction,
+    renderStatus: mercenaryPlayerStatus,
+    useMercenary: mercenaryUseItem,
     equipSlots,
     setStates: (equipment) => dreamSetStates(equipment, items),
     setName: (id) => i18n.entity("sets", id),

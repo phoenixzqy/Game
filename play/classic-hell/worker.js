@@ -17757,7 +17757,7 @@ function autoBattleTick(g, r, api) {
   if (!cfg) return;
   let state = autoBattleStates.get(r);
   if (!state) {
-    cfg = r.assist.autoBattle = autoBattleSettings(cfg, g.defs.values());
+    if (!r.isMercenary) cfg = r.assist.autoBattle = autoBattleSettings(cfg, g.defs.values());
     state = {
       map: r.map,
       pauseUntil: 0,
@@ -17769,6 +17769,11 @@ function autoBattleTick(g, r, api) {
     autoBattleStates.set(r, state);
   }
   if (r.dead || r.map !== state.map) {
+    if (r.isMercenary) {
+      autoBattleStates.delete(r);
+      if (!r.dead) autoBattleTick(g, r, api);
+      return;
+    }
     cfg.enabled = false;
     cfg.lootEnabled = false;
     autoBattleStates.delete(r);
@@ -18364,7 +18369,6 @@ function mercenaryError(key) {
 }
 
 // A mercenary is a player actor owned by a character, never a selectable role.
-var mercenaryAutoConfigs = new WeakMap();
 function partyOwner(g, actor) {
   const seen = new Set();
   while (actor && !seen.has(actor.id)) {
@@ -18557,25 +18561,24 @@ function mercenaryTick(g, r, api) {
       autoBattleDistance(m, r) > 2 &&
       g.time >= Math.max(m.moveAt, m.actionAt)
     )
-      g.stepTowards(m, r);
+      autoBattleMove(g, m, api, r, 2, {});
     return;
   }
-  let config = mercenaryAutoConfigs.get(m);
-  if (!config) {
-    config = autoBattleSettings(
-      { enabled: true, sweep: true, lootEnabled: false, skills: m.autoSkills },
-      g.defs.values(),
-    );
-    mercenaryAutoConfigs.set(m, config);
-  }
-  m.assist.autoBattle = config;
+  // Orders are persistent; the player's map/death/manual-input toggle is not
+  // part of a mercenary's lifecycle. Only reuse the combat decision engine.
+  m.assist.autoBattle = {
+    enabled: true,
+    sweep: true,
+    lootEnabled: false,
+    skills: m.autoSkills,
+  };
   mercenarySupplies(g, m, () => autoBattleTick(g, m, api));
   if (
     !m.target &&
     autoBattleDistance(m, r) > 2 &&
     g.time >= Math.max(m.actionAt, m.moveAt)
   )
-    g.stepTowards(m, r);
+    autoBattleMove(g, m, api, r, 2, {});
 }
 function mercenaryReset(m, r) {
   Object.assign(m, {
@@ -18724,7 +18727,30 @@ function installMercenaries(Game, api) {
     ai,
     enterStandingPortal,
     move,
+    snapshot,
   } = proto;
+  proto.snapshot = function (...args) {
+    const result = snapshot.call(this, ...args),
+      m = this.me?.mercenary;
+    if (m && result.me?.mercenary) {
+      result.me.mercenary.skills = m.skills.map((s) => {
+        const skill = this.skill(m, s.Spell);
+        return { ...s, Info: skill.d, EffectiveLevel: skill.level };
+      });
+      const growth = this.rules.adaptations.noviceProgression?.spiritGrowth;
+      if (growth) {
+        result.me.mercenary.spiritGrowth = {
+          cap: growth.cap,
+          nextXP: spiritNextXP(growth, m.spiritProgress?.level || 0),
+        };
+      }
+      result.me.mercenary.heavyStrikeHits =
+        this.time - Number(m.special?.heavyHitAt ?? -Infinity) <= 8000
+          ? Number(m.special?.heavyHits || 0)
+          : 0;
+    }
+    return result;
+  };
   proto.tick = function (ms) {
     const r = this.me;
     if (r?.mercenary) {
@@ -18900,7 +18926,6 @@ function installMercenaries(Game, api) {
         throw mercenaryError("invalid");
       m.autoSkills = [...new Set(data.skills)];
       m.potionSettings = data.inheritPotions ? null : api.assistSettings(data);
-      mercenaryAutoConfigs.delete(m);
       autoBattleStates.delete(m);
     } else if (
       ["MercenaryEquip", "MercenaryUnequip", "MercenaryLearn"].includes(type)
@@ -18912,7 +18937,6 @@ function installMercenaries(Game, api) {
         if (!i || this.defs.get(i.id)?.Type !== "Book")
           throw mercenaryError("book");
         mercenarySupplies(this, m, () => this.useItem(m, uid));
-        mercenaryAutoConfigs.delete(m);
         if (m.autoSkills !== null) {
           m.autoSkills = m.autoSkills.filter((s) =>
             m.skills.some((k) => k.Spell === s),
