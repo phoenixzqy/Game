@@ -1,4 +1,4 @@
-const CACHE = "backmir-darkforged-pages-9f5c697237993866";
+const CACHE = "backmir-darkforged-pages-762b43d5cbb5b5a9";
 const OFFLINE_ASSETS = (function createOfflineAssets({
   storage = globalThis.caches,
   baseURL = globalThis.location?.href,

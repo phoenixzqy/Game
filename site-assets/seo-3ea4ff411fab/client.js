@@ -1,6 +1,6 @@
 // Legacy sprites encode half-opacity shadows as opaque/transparent checkerboards.
 // Reconstruct only connected dark stippling; keep artwork and atlas frames sharp.
-function restoreSpriteShadowPixels(data, width, height, frames) {
+function* spriteShadowSteps(data, width, height, frames) {
   let changed = 0;
   const visited = new Set();
   for (const frame of Object.values(frames)) {
@@ -19,6 +19,7 @@ function restoreSpriteShadowPixels(data, width, height, frames) {
       }
     };
     for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      if ((y * w + x) % 4096 === 0) yield;
       const p = pixel(x, y);
       if (data[p + 3] === 255 && Math.max(data[p], data[p + 1], data[p + 2]) <= 32 &&
           transparent(x - 1, y) && transparent(x + 1, y) && transparent(x, y - 1) && transparent(x, y + 1)) {
@@ -27,12 +28,14 @@ function restoreSpriteShadowPixels(data, width, height, frames) {
     }
     const pending = [];
     for (let i = 0; i < candidate.length; i++) {
+      if (i % 4096 === 0) yield;
       if (!candidate[i]) continue;
       let neighbors = 0;
       diagonals(i % w, Math.floor(i / w), n => { neighbors += candidate[n]; });
       if (neighbors >= 3) { shadow[i] = 1; pending.push(i); }
     }
     for (let cursor = 0; cursor < pending.length; cursor++) {
+      if (cursor % 4096 === 0) yield;
       const i = pending[cursor];
       diagonals(i % w, Math.floor(i / w), n => {
         if (candidate[n] && !shadow[n]) { shadow[n] = 1; pending.push(n); }
@@ -42,6 +45,7 @@ function restoreSpriteShadowPixels(data, width, height, frames) {
     // Distribute each original shadow pixel's coverage over its four neighbors.
     // Interior checker cells become alpha 128; boundaries retain lower coverage.
     for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      if ((y * w + x) % 4096 === 0) yield;
       const i = y * w + x, p = pixel(x, y);
       if (shadow[i]) { data[p + 3] = 128; changed++; continue; }
       if (data[p + 3] !== 0) continue;
@@ -60,20 +64,120 @@ function restoreSpriteShadowPixels(data, width, height, frames) {
   return changed;
 }
 
-async function decodeSpriteShadows(image, frames) {
+function restoreSpriteShadowPixels(...args) {
+  const steps = spriteShadowSteps(...args);
+  let step;
+  do { step = steps.next(); } while (!step.done);
+  return step.value;
+}
+
+let spriteShadowWorker = null;
+let spriteShadowSerial = Promise.resolve();
+
+async function createSpriteShadowWorker() {
+  const source = `${spriteShadowSteps.toString()}\n${restoreSpriteShadowPixels.toString()}\n
+onmessage = async ({data: {image, frames}}) => {
+  const canvas = new OffscreenCanvas(image.width, image.height);
+  try {
+    const context = canvas.getContext('2d', {willReadFrequently: true});
+    context.drawImage(image, 0, 0);
+    const pixels = context.getImageData(0, 0, canvas.width, canvas.height);
+    let bitmap = image;
+    if (restoreSpriteShadowPixels(pixels.data, canvas.width, canvas.height, frames)) {
+      context.putImageData(pixels, 0, 0);
+      bitmap = canvas.transferToImageBitmap();
+      image.close();
+    }
+    postMessage({bitmap}, [bitmap]);
+  } catch (error) {
+    image.close();
+    postMessage({error: String(error.message || error)});
+  } finally {
+    canvas.width = canvas.height = 0;
+  }
+};
+postMessage({ready: true});`;
+  const url = URL.createObjectURL(new Blob([source], {type: 'text/javascript'}));
+  try {
+    let worker;
+    try { worker = new Worker(url); }
+    catch (error) {
+      if (error.name === 'SecurityError') return false;
+      throw error;
+    }
+    return await new Promise(resolve => {
+      const finish = ready => {
+        clearTimeout(timer);
+        worker.onmessage = worker.onerror = null;
+        if (!ready) worker.terminate();
+        resolve(ready ? worker : false);
+      };
+      const timer = setTimeout(() => finish(false), 5000);
+      worker.onmessage = event => finish(event.data.ready === true);
+      // Some browsers expose Worker but reject blob workers through CSP.
+      worker.onerror = event => { event.preventDefault(); finish(false); };
+    });
+  } finally { URL.revokeObjectURL(url); }
+}
+
+async function decodeSpriteShadowsOnMain(image, frames) {
   const canvas = document.createElement('canvas');
   canvas.width = image.width; canvas.height = image.height;
   const context = canvas.getContext('2d', { willReadFrequently: true });
   context.drawImage(image, 0, 0);
   const pixels = context.getImageData(0, 0, canvas.width, canvas.height);
-  if (!restoreSpriteShadowPixels(pixels.data, canvas.width, canvas.height, frames)) {
+  const steps = spriteShadowSteps(pixels.data, canvas.width, canvas.height, frames);
+  let step, deadline = performance.now() + 4;
+  do {
+    step = steps.next();
+    if (!step.done && performance.now() >= deadline) {
+      await new Promise(resolve => setTimeout(resolve, 0));
+      deadline = performance.now() + 4;
+    }
+  } while (!step.done);
+  if (!step.value) {
     canvas.width = canvas.height = 0;
     return image;
   }
   context.putImageData(pixels, 0, 0);
+  if (typeof createImageBitmap === 'undefined') return canvas;
   const bitmap = await createImageBitmap(canvas);
   canvas.width = canvas.height = 0;
   return bitmap;
+}
+
+function decodeSpriteShadows(image, frames) {
+  // One shared worker bounds scratch memory across concurrent atlas loads.
+  // Serialize transfers too, so queued atlases do not allocate extra bitmaps.
+  const decode = async () => {
+    if (typeof Worker === 'undefined' || typeof OffscreenCanvas === 'undefined' ||
+        typeof createImageBitmap === 'undefined') return decodeSpriteShadowsOnMain(image, frames);
+    if (spriteShadowWorker === null) spriteShadowWorker = await createSpriteShadowWorker();
+    if (!spriteShadowWorker) return decodeSpriteShadowsOnMain(image, frames);
+    const worker = spriteShadowWorker;
+    const bitmap = await createImageBitmap(image);
+    return new Promise((resolve, reject) => {
+      const fail = error => {
+        bitmap.close();
+        worker.terminate();
+        if (spriteShadowWorker === worker) spriteShadowWorker = null;
+        reject(error);
+      };
+      worker.onmessage = ({data}) => {
+        worker.onmessage = worker.onerror = worker.onmessageerror = null;
+        if (data.error) reject(new Error(data.error));
+        else resolve(data.bitmap);
+      };
+      worker.onerror = event => fail(new Error(event.message || 'Sprite worker failed'));
+      worker.onmessageerror = () => fail(new Error('Invalid sprite worker response'));
+      try { worker.postMessage({image: bitmap, frames}, [bitmap]); }
+      catch (error) { fail(error); }
+    });
+  };
+  const result = spriteShadowSerial.then(decode);
+  // A rejected atlas must not poison subsequent independent loads.
+  spriteShadowSerial = result.then(() => undefined, () => undefined);
+  return result;
 }
 
 // Opt-in diagnostics (?perf=1). Bounded samples, no uploads or save changes.
