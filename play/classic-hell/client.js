@@ -3006,7 +3006,7 @@ function actor(a, now, isMe) {
     } else if (a.show || a.spell === "FireWall") effects?.persistent(a, now);
     return;
   }
-  if (isMe || a.kind === "clone") {
+  if (isMe || a.kind === "clone" || a.kind === "player") {
     if (isMe && !a.dead && drawMountedPlayer(a, p, action, dir, anim, moving, now, visualPose))
       return;
     const gender = a.gender === "Female" ? 600 : 0,
@@ -3054,7 +3054,7 @@ function actor(a, now, isMe) {
       p.x + 24,
       p.y - 58,
       "#f7edba",
-      isMe,
+      isMe || a.isMercenary,
     );
     return;
   }
@@ -538967,6 +538967,363 @@ function syncAutoBattleViewport() {
     viewportSent = "";
     metrics.errors.push(e.message);
   });
+}
+
+function mercenaryText(key) {
+  const messages = {
+    title: ["佣兵", "Mercenary", "Mercenario"],
+    missing: [
+      "尚未雇佣佣兵。",
+      "Hire a mercenary first.",
+      "Primero contrata un mercenario.",
+    ],
+    town: [
+      "请在城镇安全区雇佣或复活佣兵。",
+      "Hire or revive in a town safe zone.",
+      "Contrata o revive en la zona segura de una ciudad.",
+    ],
+    alive: [
+      "角色必须存活才能执行此操作。",
+      "The character must be alive.",
+      "El personaje debe estar vivo.",
+    ],
+    level: [
+      "雇佣佣兵需要人物达到20级。",
+      "Hiring requires character level 20.",
+      "Necesitas nivel 20 para contratar.",
+    ],
+    gold: ["金币不足。", "Not enough gold.", "No tienes suficiente oro."],
+    class: [
+      "请选择战士、法师或道士。",
+      "Choose Warrior, Wizard or Taoist.",
+      "Elige Guerrero, Mago o Taoísta.",
+    ],
+    unequip: [
+      "更换佣兵前请先卸下全部装备。",
+      "Remove all mercenary equipment before replacing.",
+      "Retira todo el equipo antes de reemplazarlo.",
+    ],
+    died: [
+      "佣兵已死亡，回城可花费10万金币复活，装备保留。",
+      "Mercenary died. Revive in town for 100,000 gold; equipment is retained.",
+      "El mercenario ha muerto. Revívelo en la ciudad por 100.000 de oro; conserva su equipo.",
+    ],
+    notDead: [
+      "佣兵仍然存活。",
+      "The mercenary is alive.",
+      "El mercenario sigue vivo.",
+    ],
+    invalid: [
+      "佣兵数据或操作无效。",
+      "Invalid mercenary data or action.",
+      "Datos o acción del mercenario no válidos.",
+    ],
+    book: [
+      "请选择玩家背包中的技能书。",
+      "Choose a skill book from your bag.",
+      "Elige un libro de habilidades de tu bolsa.",
+    ],
+  };
+  const locale =
+    typeof i18n !== "undefined"
+      ? i18n.locale
+      : typeof gameLocale !== "undefined"
+        ? gameLocale
+        : "zh-CN";
+  return (messages[key] || messages.invalid)[
+    locale === "es" ? 2 : locale === "en" ? 1 : 0
+  ];
+}
+function mercenaryError(key) {
+  const error = Error(mercenaryText(key));
+  error.detail = { $text: "mercenary." + key, params: {} };
+  return error;
+}
+
+const mercenaryLocal = (zh, en, es) =>
+  i18n.locale === "zh-CN" ? zh : i18n.locale === "es" ? es : en;
+const mercenaryButton = document.createElement("button");
+mercenaryButton.id = "mercenary-launch";
+mercenaryButton.textContent = mercenaryText("title");
+mercenaryButton.onclick = openMercenary;
+utilityActionHost().append(mercenaryButton);
+const mercenaryStyle = document.createElement("style");
+mercenaryStyle.textContent = `
+.mercenary-window{width:min(640px,94vw)!important;max-height:85vh}
+.mercenary-window .body{max-height:71vh;overflow:auto;padding:12px!important;font:14px/1.5 system-ui}
+.mercenary-window fieldset{margin:10px 0;padding:8px;border:1px solid #756649}
+.mercenary-window button,.mercenary-window select,.mercenary-window input[type=number]{min-height:38px;margin:4px;padding:4px 8px;max-width:100%;box-sizing:border-box}
+.mercenary-window label{display:inline-flex;align-items:center;gap:5px;margin:4px 8px 4px 0}
+.mercenary-window input[type=checkbox]{width:18px;height:18px}
+.mercenary-equipment{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:5px}
+.mercenary-equipment button{white-space:normal;overflow-wrap:anywhere;min-height:52px}
+.mercenary-status{display:flex;align-items:center;gap:12px}
+.mercenary-portrait{display:grid;place-items:center;flex:none;width:48px;height:58px;background:#28231b;border:1px solid #ab9464;font:bold 24px system-ui;color:#e8d49a}
+.mercenary-vitals{flex:1;min-width:0}.mercenary-vitals meter{display:block;width:100%;height:14px}
+#mercenary-hud{position:absolute;left:12px;top:145px;z-index:11;width:160px;padding:6px;border:1px solid #756649;background:#171817e8;color:#e8d49a;font:12px system-ui;text-align:left}
+#mercenary-hud[hidden]{display:none}#mercenary-hud meter{display:block;width:100%;height:10px}
+html[data-controls=mobile] #mercenary-hud{top:105px;left:8px;width:126px;min-height:48px}
+#stage:has(#entry:not([hidden])) #mercenary-hud{display:none}
+`;
+document.head.append(mercenaryStyle);
+const mercenaryHud = document.createElement("button");
+mercenaryHud.id = "mercenary-hud";
+mercenaryHud.hidden = true;
+mercenaryHud.onclick = openMercenary;
+$("#stage").append(mercenaryHud);
+function mercenaryStatusHtml(m) {
+  const owner = state?.me,
+    cfg = m.assist || m.potionSettings || owner?.assist;
+  const missingPotion =
+    !m.dead &&
+    ["hp", "mp"].some((kind, key) => {
+      const stat = kind.toUpperCase();
+      return (
+        cfg?.[kind + "Enabled"] &&
+        !m["pot" + stat] &&
+        m[kind] * 100 < m["max" + stat] * cfg[kind + "Percent"] &&
+        !owner?.inventory.some(
+          (item) =>
+            item &&
+            item.id === owner.itemHotkeys?.[key] &&
+            items.get(item.id)?.Type === "Potion" &&
+            items.get(item.id)?.Stats[stat] > 0,
+        )
+      );
+    });
+  const warning = missingPotion
+    ? mercenaryLocal(
+        "药品不足，请检查主角快捷栏和背包。",
+        "Potions missing: check your hotkeys and bag.",
+        "Faltan pociones: revisa tus atajos y tu bolsa.",
+      )
+    : !m.dead && m.missingReagent
+      ? mercenaryLocal(
+          "缺少施法耗材，请补充主角背包。",
+          "Spell reagents missing from your bag.",
+          "Faltan componentes de hechizos en tu bolsa.",
+        )
+      : "";
+  return `<span>${esc(jobs[m.job])} · Lv.${m.level} · ${esc(
+    m.dead
+      ? mercenaryLocal("已死亡", "Dead", "Muerto")
+      : m.mode === "rest"
+        ? mercenaryLocal("休息", "Rest", "Descanso")
+        : m.mode === "follow"
+          ? mercenaryLocal("跟随", "Follow", "Seguir")
+          : mercenaryLocal("协战", "Assist", "Combatir"),
+  )}</span>
+    <span>HP ${Math.ceil(m.hp)}/${m.maxHP}</span><meter aria-label="HP" min="0" max="${Math.max(1, m.maxHP)}" value="${Math.max(0, m.hp)}"></meter>
+    <span>MP ${Math.ceil(m.mp)}/${m.maxMP}</span><meter aria-label="MP" min="0" max="${Math.max(1, m.maxMP)}" value="${Math.max(0, m.mp)}"></meter>${warning ? `<small role="status">${esc(warning)}</small>` : ""}`;
+}
+function syncMercenaryStatus() {
+  const m = state?.me?.mercenary;
+  mercenaryHud.hidden = !m;
+  if (!m) return;
+  const html = mercenaryStatusHtml(m);
+  if (mercenaryHud.innerHTML !== html) mercenaryHud.innerHTML = html;
+  const vitals = document.querySelector("#win-mercenary [data-merc-vitals]");
+  if (vitals && vitals.innerHTML !== html) vitals.innerHTML = html;
+  const revive = document.querySelector("#win-mercenary [data-merc-revive]");
+  if (revive) revive.disabled = !m.dead;
+}
+setInterval(syncMercenaryStatus, 250);
+function openMercenary() {
+  if (!state?.me) return;
+  pauseControl();
+  const r = state.me,
+    m = r.mercenary;
+  const w = makeWindow(
+    "mercenary",
+    mercenaryText("title"),
+    "assist-window mercenary-window",
+  );
+  const t = mercenaryLocal;
+  const label = (zh, en, es) => esc(t(zh, en, es));
+  const jobOptions = Object.keys(jobs)
+    .filter((j) => ["Warrior", "Wizard", "Taoist"].includes(j))
+    .map(
+      (j) =>
+        `<option value="${j}" ${m?.job === j ? "selected" : ""}>${esc(jobs[j])}</option>`,
+    )
+    .join("");
+  const hire = `<fieldset><legend>${label(m ? "更换佣兵" : "雇佣佣兵", m ? "Replace mercenary" : "Hire mercenary", m ? "Reemplazar mercenario" : "Contratar mercenario")}</legend>
+    <p>${label("城镇安全区 · 人物20级 · 20万金币 · 每角色一名", "Town safe zone · Level 20 · 200,000 gold · One per character", "Zona segura de ciudad · Nivel 20 · 200.000 de oro · Uno por personaje")}</p>
+    ${m ? `<label><input type="checkbox" data-merc-confirm>${label("确认更换：原佣兵技能将清空，须先卸空装备。", "Replace and reset learned skills; remove all equipment first.", "Reemplazar y perder las habilidades aprendidas; retira primero todo el equipo.")}</label>` : ""}
+    <select data-merc-job aria-label="${label("佣兵职业", "Mercenary class", "Clase del mercenario")}">${jobOptions}</select>
+    <button data-merc-hire>${label(m ? "支付20万更换" : "支付20万雇佣", m ? "Replace: 200,000 gold" : "Hire: 200,000 gold", m ? "Reemplazar: 200.000 de oro" : "Contratar: 200.000 de oro")}</button></fieldset>`;
+  w.body.innerHTML = `${
+    m
+      ? `<div class="mercenary-status"><span class="mercenary-portrait" aria-hidden="true">${esc(jobs[m.job].slice(0, 1))}</span><div class="mercenary-vitals" data-merc-vitals>${mercenaryStatusHtml(m)}</div></div>
+    <p>${label("等级始终跟随主角；死亡保留装备和技能，重新登录不会复活。", "Level always matches yours. Death retains equipment and skills; reloading does not revive.", "Su nivel siempre coincide con el tuyo. Conserva equipo y habilidades al morir; recargar no lo revive.")}</p>
+    <button data-merc-revive ${m.dead ? "" : "disabled"}>${label("城镇复活：10万金币", "Revive in town: 100,000 gold", "Revivir en ciudad: 100.000 de oro")}</button>
+    <fieldset><legend>${label("行动指令", "Orders", "Órdenes")}</legend>${[
+      ["assist", t("协战", "Assist", "Combatir")],
+      [
+        "follow",
+        t("跟随不攻击", "Follow without attacking", "Seguir sin atacar"),
+      ],
+      ["rest", t("原地休息", "Rest here", "Descansar aquí")],
+    ]
+      .map(
+        ([mode, name]) =>
+          `<button data-merc-mode="${mode}" aria-pressed="${m.mode === mode}">${esc(name)}</button>`,
+      )
+      .join("")}</fieldset>
+    <fieldset><legend>${label("佣兵装备 · 点击卸下至玩家背包", "Equipment · Click to return to your bag", "Equipo · Pulsa para devolverlo a tu bolsa")}</legend><div class="mercenary-equipment" data-merc-equipment></div>
+    <select data-merc-item aria-label="${label("玩家装备", "Your equipment", "Tu equipo")}"></select><select data-merc-slot aria-label="${label("装备位置", "Equipment slot", "Ranura de equipo")}"></select><button data-merc-equip>${label("给佣兵穿戴", "Equip mercenary", "Equipar mercenario")}</button></fieldset>
+    <fieldset><legend>${label("技能学习", "Learn skills", "Aprender habilidades")}</legend><p>${label("消耗玩家背包中的技能书，沿用职业和等级要求。", "Consumes a book from your bag, with normal class and level requirements.", "Consume un libro de tu bolsa y respeta los requisitos de clase y nivel.")}</p>
+    <select data-merc-book aria-label="${label("技能书", "Skill book", "Libro de habilidades")}"></select><button data-merc-learn>${label("学习／升级", "Learn / upgrade", "Aprender / mejorar")}</button></fieldset>
+    <fieldset><legend>${label("自动施法 · 无需绑定快捷键", "Automatic skills · No hotkeys required", "Habilidades automáticas · Sin atajos")}</legend>
+    ${m.skills.length ? m.skills.map((s) => `<label><input type="checkbox" data-merc-skill="${esc(s.Spell)}" ${m.autoSkills === null || m.autoSkills.includes(s.Spell) ? "checked" : ""}>${esc(skillName(s.Spell, s.Spell))} Lv.${s.Level}</label>`).join("") : label("尚未学习技能。", "No skills learned yet.", "Aún no ha aprendido habilidades.")}</fieldset>
+    <fieldset><legend>${label("自动吃药", "Automatic potions", "Pociones automáticas")}</legend><p>${label("消耗主角快捷栏配置的药品，主角优先；符纸、毒粉等施法耗材同样使用主角背包。", "Uses your potion hotkey items, player first. Spell reagents also come from your bag.", "Usa las pociones de tus atajos, con prioridad para ti. Los componentes también salen de tu bolsa.")}</p>
+    <label><input type="checkbox" data-merc-inherit ${m.potionSettings === null ? "checked" : ""}>${label("沿用主角喝药设置", "Use your potion settings", "Usar tus ajustes de pociones")}</label>
+    ${["hp", "mp"]
+      .map((kind) => {
+        const cfg = m.potionSettings ?? r.assist ?? {};
+        return `<label><input type="checkbox" data-merc-potion="${kind}" ${cfg[kind + "Enabled"] ? "checked" : ""}>${kind.toUpperCase()} &lt; <input type="number" min="1" max="99" value="${cfg[kind + "Percent"] ?? (kind === "hp" ? 70 : 30)}" data-merc-percent="${kind}">%</label>`;
+      })
+      .join("")}</fieldset>
+    <button data-merc-save>${label("保存技能和吃药设置", "Save skill and potion settings", "Guardar habilidades y pociones")}</button>`
+      : ""
+  }${hire}<p role="status" data-merc-message></p>`;
+  const q = (s) => w.body.querySelector(s);
+  const act = async (type, data) => {
+    if (state.me?.id !== r.id) return;
+    const buttons = [...w.body.querySelectorAll("button")].map((b) => [
+      b,
+      b.disabled,
+    ]);
+    buttons.forEach(([b]) => (b.disabled = true));
+    try {
+      if (await command(type, data)) openMercenary();
+    } finally {
+      if (document.contains(w.body)) {
+        buttons.forEach(([b, disabled]) => (b.disabled = disabled));
+        syncMercenaryStatus();
+      }
+    }
+  };
+  q("[data-merc-hire]").onclick = () => {
+    if (m && !q("[data-merc-confirm]").checked) {
+      q("[data-merc-message]").textContent = t(
+        "请勾选确认更换。",
+        "Confirm replacement first.",
+        "Confirma primero el reemplazo.",
+      );
+      return;
+    }
+    act("MercenaryHire", { job: q("[data-merc-job]").value });
+  };
+  if (!m) return;
+  q("[data-merc-revive]").onclick = () => act("MercenaryRevive", {});
+  w.body
+    .querySelectorAll("[data-merc-mode]")
+    .forEach(
+      (b) =>
+        (b.onclick = () => act("MercenaryMode", { mode: b.dataset.mercMode })),
+    );
+  const slotNames = [
+    t("武器", "Weapon", "Arma"),
+    t("衣服", "Armour", "Armadura"),
+    t("头盔", "Helmet", "Casco"),
+    t("护符", "Talisman", "Talismán"),
+    t("项链", "Necklace", "Collar"),
+    t("左手镯", "Left bracelet", "Brazalete izquierdo"),
+    t("右手镯", "Right bracelet", "Brazalete derecho"),
+    t("左戒指", "Left ring", "Anillo izquierdo"),
+    t("右戒指", "Right ring", "Anillo derecho"),
+    t("符／毒", "Reagent", "Componente"),
+    t("腰带", "Belt", "Cinturón"),
+    t("靴子", "Boots", "Botas"),
+    t("宝石", "Stone", "Piedra"),
+    "",
+    t("特殊装备", "Special equipment", "Equipo especial"),
+  ];
+  for (let slot = 0; slot < m.equipment.length; slot++) {
+    if (slot === 13) continue;
+    const item = m.equipment[slot],
+      b = document.createElement("button");
+    b.dataset.mercUnequip = String(slot);
+    b.disabled = !item;
+    b.textContent =
+      slotNames[slot] +
+      ": " +
+      (item ? itemName(items.get(item.id)) : t("空", "Empty", "Vacío"));
+    if (item) {
+      tip(b, itemText(item), item);
+      b.onclick = () => {
+        const to = freeInventorySlot(r, item);
+        if (to < 0) {
+          q("[data-merc-message]").textContent = t(
+            "背包已满。",
+            "Your bag is full.",
+            "Tu bolsa está llena.",
+          );
+          return;
+        }
+        act("MercenaryUnequip", { UniqueID: item.uid, To: to });
+      };
+    }
+    q("[data-merc-equipment]").append(b);
+  }
+  const equipment = r.inventory.filter(
+    (i) =>
+      i &&
+      items.get(i.id)?.Type in equipSlots &&
+      items.get(i.id).Type !== "Mount",
+  );
+  q("[data-merc-item]").innerHTML = equipment
+    .map(
+      (i) =>
+        `<option value="${i.uid}">${esc(itemName(items.get(i.id)))}</option>`,
+    )
+    .join("");
+  const updateSlots = () => {
+    const i = equipment.find(
+        (i) => i.uid === Number(q("[data-merc-item]").value),
+      ),
+      d = i && items.get(i.id);
+    let slots = d ? (d.DreamType === 6 ? [14] : [equipSlots[d.Type]]) : [];
+    if (d?.Type === "Bracelet") slots = [5, 6];
+    if (d?.Type === "Ring") slots = [7, 8];
+    q("[data-merc-slot]").innerHTML = slots
+      .map(
+        (s) =>
+          `<option value="${s}" ${!m.equipment[s] ? "selected" : ""}>${esc(slotNames[s])}</option>`,
+      )
+      .join("");
+  };
+  q("[data-merc-item]").onchange = updateSlots;
+  updateSlots();
+  q("[data-merc-equip]").disabled = !equipment.length;
+  q("[data-merc-equip]").onclick = () =>
+    act("MercenaryEquip", {
+      UniqueID: Number(q("[data-merc-item]").value),
+      To: Number(q("[data-merc-slot]").value),
+    });
+  q("[data-merc-book]").innerHTML = r.inventory
+    .filter((i) => i && items.get(i.id)?.Type === "Book")
+    .map(
+      (i) =>
+        `<option value="${i.uid}">${esc(itemName(items.get(i.id)))} ×${i.count}</option>`,
+    )
+    .join("");
+  q("[data-merc-learn]").disabled =
+    !q("[data-merc-book]").options.length || m.dead;
+  q("[data-merc-learn]").onclick = () =>
+    act("MercenaryLearn", { UniqueID: Number(q("[data-merc-book]").value) });
+  q("[data-merc-save]").onclick = () =>
+    act("MercenarySettings", {
+      skills: [...w.body.querySelectorAll("[data-merc-skill]:checked")].map(
+        (n) => n.dataset.mercSkill,
+      ),
+      inheritPotions: q("[data-merc-inherit]").checked,
+      hpEnabled: q('[data-merc-potion="hp"]').checked,
+      mpEnabled: q('[data-merc-potion="mp"]').checked,
+      hpPercent: Number(q('[data-merc-percent="hp"]').value),
+      mpPercent: Number(q('[data-merc-percent="mp"]').value),
+    });
 }
 
 

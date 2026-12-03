@@ -5756,7 +5756,7 @@ function petInheritance(e, t) {
 }
 function fs(e, t) {
   const a = petInheritance(e, t),
-    i = e.roles.find((s) => s.id === t.master);
+    i = e.actor(t.master);
   if (!a || !i) return;
   const n = Math.max(0, ((i.stats.MinSC || 0) + (i.stats.MaxSC || 0)) / 2);
   for (const s of ["MinAC", "MaxAC"]) t.stats[s] = (t.stats[s] || 0) + Math.floor(n * a.ac);
@@ -7284,13 +7284,13 @@ function zs(e, t, a, i) {
       };
       break;
     case "Healing": {
-      const m = l && !l.dead && (l.id === t.id || l.master === t.id) ? l : t;
+      const m = l && !l.dead && (sameParty(e, t, l)) ? l : t;
       v = () => e.schedule("heal", 500, t, m, g("SC"), "None", r);
       break;
     }
     case "MassHealing":
       v = () => {
-        for (const m of [t, ...pets(e, t)].filter((M) => M.map === t.map && P(M, h) <= 1))
+        for (const m of partyAllies(e, t).filter((M) => M.map === t.map && P(M, h) <= 1))
           e.schedule("heal", 500, t, m, g("SC"), "None", r);
       };
       break;
@@ -7329,7 +7329,7 @@ function zs(e, t, a, i) {
       v = () => {
         const m = L(e, t, "SC"),
           M = m < 70 ? m * 8e3 : m * 3e3 + 35e4;
-        for (const k of [t, ...pets(e, t)].filter((w) => w.map === t.map && P(w, h) <= 1)) {
+        for (const k of partyAllies(e, t).filter((w) => w.map === t.map && P(w, h) <= 1)) {
           const w = k.id === t.id ? 2 * s * (1 + Math.trunc((t.level - 1) / 10)) : 2 * s;
           e.buff(
             k,
@@ -7835,7 +7835,7 @@ function si(e, t, a, i) {
       break;
     }
     case "Purification":
-      if (!(a.id === t.id || a.friendly) || e.rng.next(4) > n) return;
+      if (!(a.id === t.id || (a.friendly || sameParty(e, t, a))) || e.rng.next(4) > n) return;
       ((a.buffs = a.buffs.filter(
         (o) =>
           ![
@@ -8409,7 +8409,7 @@ function wt(e, t, a) {
       break;
     }
     case "UltimateEnhancer": {
-      const m = l && !l.dead && (l.friendly || l.id === t.id) ? l : t,
+      const m = l && !l.dead && ((l.friendly || sameParty(e, t, l)) || l.id === t.id) ? l : t,
         M = g(0, 1);
       y = () => {
         M();
@@ -8453,7 +8453,7 @@ function wt(e, t, a) {
       };
       break;
     case "Healing": {
-      const m = l && !l.dead && (l.id === t.id || l.friendly) ? l : t;
+      const m = l && !l.dead && (l.id === t.id || (l.friendly || sameParty(e, t, l))) ? l : t;
       ((l = m),
         (y = () =>
           e.schedule(
@@ -8504,7 +8504,7 @@ function wt(e, t, a) {
         });
       break;
     case "Purification": {
-      const m = l && (l.id === t.id || l.friendly) ? l : t;
+      const m = l && (l.id === t.id || (l.friendly || sameParty(e, t, l))) ? l : t;
       y = () => {
         const M = e.schedule("magic", 500, t, m, 0, "None", i);
         M.level = r;
@@ -8622,7 +8622,7 @@ function wt(e, t, a) {
       y = () => {
         m();
         const k = z(t.stats, "SC", e.rng) * 4 + (r + 1) * 50;
-        for (const w of [t, ...e.map(t.map).actors.filter((D) => D.friendly && !D.dead)].filter(
+        for (const w of partyAllies(e, t).filter(
           (D) => P(D, M) <= 3,
         )) {
           const D = w.kind === "player" ? w.level : e.monsters.get(w.definition).Level;
@@ -8645,7 +8645,7 @@ function wt(e, t, a) {
       const m = l ?? u;
       y = () => {
         const M = f("SC");
-        for (const k of [t, ...e.map(t.map).actors.filter((w) => w.friendly && !w.dead)].filter(
+        for (const k of partyAllies(e, t).filter(
           (w) => P(w, m) <= 1,
         ))
           e.schedule("heal", 500, t, k, M, "None", i);
@@ -8657,7 +8657,7 @@ function wt(e, t, a) {
       const m = l ?? u;
       y = () => {
         const M = Math.trunc(z(t.stats, "SC", e.rng) / 2) + (r + 1) * 2;
-        for (const k of [t, ...e.map(t.map).actors.filter((w) => w.friendly && !w.dead)].filter(
+        for (const k of partyAllies(e, t).filter(
           (w) => P(w, m) <= 1,
         ))
           e.deferBuff(t, k, "Hiding", M * 1e3, 0, {}, P(t, m) * 50 + 500);
@@ -9045,7 +9045,7 @@ function di(e, t, a, i, n) {
 }
 function moonSpiritAttackPower(e, t, a) {
   if (!t.special?.dreamPet || e.monsters.get(t.definition)?.DreamOriginalId !== 144) return a;
-  const i = e.roles.find((r) => r.id === t.master),
+  const i = e.actor(t.master),
     n = i && e.skill(i, "SummonMoonSpirit");
   if (!i || !n) return a;
   const s = n.level * 5;
@@ -9062,7 +9062,7 @@ function moonSpiritAttackPower(e, t, a) {
 }
 function ao(e, t, a, i, n) {
   if (t.special?.dreamPet && t.master) {
-    const c = e.roles.find((u) => u.id === t.master),
+    const c = e.actor(t.master),
       l = e.monsters.get(t.definition)?.DreamOriginalId;
     if (c && !t.special?.dreamTamed && l !== 144) {
       const u = petInheritance(e, t);
@@ -12429,7 +12429,7 @@ function Vi(e, t) {
             h && ((u.x = h.at[0]), (u.y = h.at[1]));
           }
           if (u.friendly && u.master && o.has(u.master)) {
-            const h = i.roles.find((p) => p.id === u.master);
+            const h = i.actor(u.master);
             ((u.x = h.x), (u.y = h.y), (u.target = 0));
           }
         }
@@ -14063,7 +14063,7 @@ var F = ["Up", "UpRight", "Right", "DownRight", "Down", "DownLeft", "Left", "UpL
       if (
         (e.friendly &&
           e.master &&
-          this.roles.find((A) => A.id === e.master)?.stats.AdventureTaoist &&
+          this.actor(e.master)?.stats.AdventureTaoist &&
           (a = Math.floor(a * 1.15)),
         (e.dead && !(s && nativeDeathSource(this, e, n))) ||
           t.dead ||
@@ -14408,11 +14408,11 @@ var F = ["Up", "UpRight", "Right", "DownRight", "Down", "DownLeft", "Left", "UpL
           return;
         }
         for (const y of Object.values(this.maps))
-          for (const f of y.actors) f.friendly && f.master === g.id && !f.dead && this.die(f, t);
+          for (const f of y.actors) (f.friendly && !f.isMercenary) && f.master === g.id && !f.dead && this.die(f, t);
         this.safe(g) || this.deathDrop(g);
       }
       if (isSpirit(this, e) && e.master) {
-        const g = this.roles.find((y) => y.id === e.master);
+        const g = this.actor(e.master);
         g &&
           ((g.spiritProgress = {
             level: 0,
@@ -14452,14 +14452,7 @@ var F = ["Up", "UpRight", "Right", "DownRight", "Down", "DownLeft", "Left", "UpL
       )
         return;
       vs(this, e);
-      const i =
-        t.kind === "player"
-          ? t
-          : t.friendly
-            ? isHell(this.rules)
-              ? this.roles.find((g) => g.id === t.master)
-              : this.me
-            : void 0;
+      const i = partyOwner(this, t);
       if (
         (i && La(this, i),
         e.spawn !== void 0 &&
@@ -15350,7 +15343,7 @@ var F = ["Up", "UpRight", "Right", "DownRight", "Down", "DownLeft", "Left", "UpL
               .filter((u) => o(u) && (i || P(u, e) <= 8))
               .sort((x, y) => P(x, t) - P(y, t) || x.id - y.id)[0]);
       } else if (!s || s.dead || s.map !== e.map) {
-        const o = [t, ...this.map(e.map).actors.filter((r) => r.friendly && r.master === t.id)];
+        const o = partyAllies(this, t);
         s =
           a.AI !== 1 && (a.AI !== 2 || e.special?.runAway)
             ? o
@@ -15790,9 +15783,12 @@ var F = ["Up", "UpRight", "Right", "DownRight", "Down", "DownLeft", "Left", "UpL
       );
     }
     command(e, t = {}) {
-      const a = this.me;
+      return this.commandFor(this.me, e, t);
+    }
+    commandFor(a, e, t = {}) {
       if (!a) throw new b(message("core.game.command.1bf8172441"));
-      if (a.dead && !["TownRevive", "LogOut"].includes(e))
+      if (a.dead && !["TownRevive", "LogOut"].includes(e) &&
+          !(a.isMercenary && ["EquipItem", "RemoveItem"].includes(e)))
         throw new b(message("core.game.command.db61d62a9c"));
       switch (e) {
         case "ConfirmInstanceExit":
@@ -16989,7 +16985,7 @@ var F = ["Up", "UpRight", "Right", "DownRight", "Down", "DownLeft", "Left", "UpL
             )
             .map((o) => {
               if (o.ai === 55 && o.master) {
-                const r = this.roles.find((c) => c.id === o.master);
+                const r = this.actor(o.master);
                 if (r)
                   return {
                     ...o,
@@ -17280,7 +17276,7 @@ function refreshSummonLevelCap(g, pet) {
     pet.special.dreamTamed
   )
     return;
-  const owner = g.roles.find((r) => r.id === pet.master);
+  const owner = g.actor(pet.master);
   const def = g.monsters.get(pet.definition);
   if (!owner || !def) return;
   const ids = {
@@ -17566,7 +17562,7 @@ var AUTO_BATTLE_DAMAGE = [
 function autoBattleSkill(g, r, cfg, api, spell) {
   const sk = g.skill(r, spell);
   if (
-    !autoBattleBound(sk) ||
+    !(r.isMercenary ? sk : autoBattleBound(sk)) ||
     (cfg.skills !== null && !cfg.skills.includes(spell)) ||
     sk.d.DreamSkill?.passive ||
     g.rules.adaptations.disabledSpells?.[spell] ||
@@ -17596,8 +17592,10 @@ function autoBattleSkill(g, r, cfg, api, spell) {
           g.defs.get(i.id)?.Shape === reagent[0] &&
           i.count >= reagent[1],
       )
-    )
+    ) {
+      if (r.isMercenary) r.missingReagent = true;
       return null;
+    }
   }
   return sk;
 }
@@ -17905,7 +17903,8 @@ function autoBattleContext(g, r, cfg, api) {
           a.kind === "monster" &&
           !a.dead &&
           !a.friendly &&
-          targetableMonster(a),
+          targetableMonster(a) &&
+          (!r.isMercenary || autoBattleDistance(partyOwner(g, r), a) <= 12),
       ),
   };
 }
@@ -18224,6 +18223,8 @@ function autoBattleTick(g, r, api) {
   // Approach to one tile if already in nominal range but no usable cast exists (e.g. a wall).
   const range = goal && autoBattleDistance(r, goal) <= ranged ? 1 : ranged;
   const routeGoal = hurtPet || goal;
+  // AI teammates approach nearby enemies but never explore on their own.
+  if (r.isMercenary && !routeGoal) return;
   let dir = routeGoal
     ? autoBattleRoute(
         g,
@@ -18433,7 +18434,7 @@ function autoBattleTaoist({ g, r, cfg, api, enemies }) {
   const pets = Object.values(g.maps)
     .flatMap((m) => m.actors)
     .filter((a) => a.master === r.id && a.friendly && !a.dead);
-  const allies = [r, ...pets.filter((a) => a.map === r.map)];
+  const allies = partyAllies(g, r);
   for (const spell of ["BlessedArmour", "SoulShield"]) {
     const sk = autoBattleSkill(g, r, cfg, api, spell);
     if (!sk) continue;
@@ -18624,6 +18625,682 @@ installAutoBattle(Ge, {
   qualityPoints: ke,
   profile: $,
   pending: (r) => Le.has(r) || tt.has(r),
+});
+
+function mercenaryText(key) {
+  const messages = {
+    title: ["佣兵", "Mercenary", "Mercenario"],
+    missing: [
+      "尚未雇佣佣兵。",
+      "Hire a mercenary first.",
+      "Primero contrata un mercenario.",
+    ],
+    town: [
+      "请在城镇安全区雇佣或复活佣兵。",
+      "Hire or revive in a town safe zone.",
+      "Contrata o revive en la zona segura de una ciudad.",
+    ],
+    alive: [
+      "角色必须存活才能执行此操作。",
+      "The character must be alive.",
+      "El personaje debe estar vivo.",
+    ],
+    level: [
+      "雇佣佣兵需要人物达到20级。",
+      "Hiring requires character level 20.",
+      "Necesitas nivel 20 para contratar.",
+    ],
+    gold: ["金币不足。", "Not enough gold.", "No tienes suficiente oro."],
+    class: [
+      "请选择战士、法师或道士。",
+      "Choose Warrior, Wizard or Taoist.",
+      "Elige Guerrero, Mago o Taoísta.",
+    ],
+    unequip: [
+      "更换佣兵前请先卸下全部装备。",
+      "Remove all mercenary equipment before replacing.",
+      "Retira todo el equipo antes de reemplazarlo.",
+    ],
+    died: [
+      "佣兵已死亡，回城可花费10万金币复活，装备保留。",
+      "Mercenary died. Revive in town for 100,000 gold; equipment is retained.",
+      "El mercenario ha muerto. Revívelo en la ciudad por 100.000 de oro; conserva su equipo.",
+    ],
+    notDead: [
+      "佣兵仍然存活。",
+      "The mercenary is alive.",
+      "El mercenario sigue vivo.",
+    ],
+    invalid: [
+      "佣兵数据或操作无效。",
+      "Invalid mercenary data or action.",
+      "Datos o acción del mercenario no válidos.",
+    ],
+    book: [
+      "请选择玩家背包中的技能书。",
+      "Choose a skill book from your bag.",
+      "Elige un libro de habilidades de tu bolsa.",
+    ],
+  };
+  const locale =
+    typeof i18n !== "undefined"
+      ? i18n.locale
+      : typeof gameLocale !== "undefined"
+        ? gameLocale
+        : "zh-CN";
+  return (messages[key] || messages.invalid)[
+    locale === "es" ? 2 : locale === "en" ? 1 : 0
+  ];
+}
+function mercenaryError(key) {
+  const error = Error(mercenaryText(key));
+  error.detail = { $text: "mercenary." + key, params: {} };
+  return error;
+}
+
+// A mercenary is a player actor owned by a character, never a selectable role.
+var mercenaryAutoConfigs = new WeakMap();
+function partyOwner(g, actor) {
+  const seen = new Set();
+  while (actor && !seen.has(actor.id)) {
+    seen.add(actor.id);
+    if (g.roles.includes(actor)) return actor;
+    if (!actor.friendly) return null;
+    actor = actor.master ? g.actor(actor.master) : null;
+  }
+  return null;
+}
+function sameParty(g, a, b) {
+  const owner = partyOwner(g, a);
+  return !!owner && owner === partyOwner(g, b);
+}
+function partyAllies(g, r) {
+  const owner = partyOwner(g, r);
+  if (!owner) return [r];
+  return [owner, owner.mercenary, ...g.map(r.map).actors].filter(
+    (a, i, all) =>
+      a &&
+      all.indexOf(a) === i &&
+      !a.dead &&
+      a.map === r.map &&
+      sameParty(g, r, a),
+  );
+}
+function mercenarySupplies(g, m, action) {
+  const owner = partyOwner(g, m);
+  if (!owner || owner === m) throw mercenaryError("missing");
+  // Only synchronous native item/cast operations borrow the owner's inventory.
+  // The actor and its persisted data never own a bag or a second copy of items.
+  m.inventory = owner.inventory;
+  m.itemHotkeys = owner.itemHotkeys;
+  try {
+    return action();
+  } finally {
+    m.inventory = [];
+    m.itemHotkeys = [];
+  }
+}
+function mercenaryCreate(g, r, job) {
+  const m = {
+    id: g.nextId++,
+    kind: "player",
+    isMercenary: true,
+    master: r.id,
+    friendly: true,
+    name: mercenaryText("title"),
+    job,
+    gender: r.gender,
+    map: r.map,
+    x: r.x,
+    y: r.y,
+    dir: 4,
+    level: r.level,
+    xp: 0,
+    gold: 0,
+    hp: 1,
+    maxHP: 1,
+    mp: 0,
+    maxMP: 0,
+    dead: false,
+    stats: {},
+    buffs: [],
+    target: 0,
+    actionAt: 0,
+    attackAt: 0,
+    moveAt: 0,
+    spellAt: 0,
+    potAt: 0,
+    healAt: 0,
+    regenAt: g.time + 10000,
+    potHP: 0,
+    potMP: 0,
+    healHP: 0,
+    inventory: [],
+    itemHotkeys: [],
+    equipment: Array(15).fill(null),
+    storage: [],
+    questInventory: [],
+    skills: [],
+    quests: [],
+    completedQuests: [],
+    attackModes: {},
+    mode: "assist",
+    autoSkills: null,
+    potionSettings: null,
+  };
+  g.refresh(m);
+  m.hp = m.maxHP;
+  m.mp = m.maxMP;
+  return m;
+}
+function mercenarySyncLevel(g, r) {
+  const m = r?.mercenary;
+  if (!m || m.level === r.level) return;
+  const hp = m.hp / Math.max(1, m.maxHP),
+    mp = m.mp / Math.max(1, m.maxMP);
+  m.level = r.level;
+  g.refresh(m);
+  m.hp = m.dead ? 0 : Math.max(1, Math.floor(m.maxHP * hp));
+  m.mp = Math.max(0, Math.floor(m.maxMP * mp));
+}
+function mercenaryDetach(g, m) {
+  for (const map of Object.values(g.maps))
+    map.actors = map.actors.filter(
+      (a) => a !== m && !(a.mercenary && a.id === m.id),
+    );
+}
+function mercenaryPlace(g, r, force = false) {
+  const m = r?.mercenary;
+  if (!m || r.dead || !g.geometry.has(r.map)) return;
+  if (force || m.map !== r.map || autoBattleDistance(m, r) > 16) {
+    const spot = g.petLanding(r);
+    if (!spot) return;
+    mercenaryDetach(g, m);
+    Object.assign(m, spot, { map: r.map, target: 0 });
+    autoBattleStates.delete(m);
+  }
+  if (!g.map(m.map).actors.includes(m)) g.map(m.map).actors.push(m);
+}
+function mercenaryTown(g, r) {
+  return (
+    g.rules.adaptations.towns?.settlements?.some((t) => t.map === r.map) ||
+    g.rules.world.maps.some((map) => map.id === r.map && map.start)
+  );
+}
+function mercenaryRequireTown(g, r) {
+  if (!mercenaryTown(g, r) || !g.safe(r)) throw mercenaryError("town");
+}
+function mercenaryDead(g, m, killer) {
+  if (m.dead) return;
+  g.mercenaryDirty = true;
+  Object.assign(m, {
+    dead: true,
+    hp: 0,
+    target: 0,
+    buffs: [],
+    attackModes: {},
+    potHP: 0,
+    potMP: 0,
+    healHP: 0,
+  });
+  delete m.nativeHealing;
+  delete m.nativeRecovery;
+  g.events = g.events.filter((e) => e.source !== m.id && e.target !== m.id);
+  autoBattleStates.delete(m);
+  for (const map of Object.values(g.maps))
+    for (const pet of [...map.actors])
+      if (pet.master === m.id && !pet.dead) g.die(pet, killer);
+  g.emit("ObjectDied", { ObjectID: m.id });
+  g.say(message("mercenary.died"));
+}
+function mercenaryTick(g, r, api) {
+  const m = r?.mercenary;
+  if (!m || m.dead || r.dead || !g.geometry.has(r.map)) return;
+  m.missingReagent = false;
+  mercenarySyncLevel(g, r);
+  mercenaryPlace(g, r);
+  g.regen(m);
+  for (const [mode, spell] of [
+    ["flamingSword", "FlamingSword"],
+    ["blazingSword", "BlazingSword"],
+    ["counterAttack", "CounterAttack"],
+  ]) {
+    const skill = m.skills.find((s) => s.Spell === spell);
+    const until =
+      mode === "counterAttack"
+        ? skill?.CastTime
+        : m.special?.["readyUntil:" + spell];
+    if (until !== undefined && until <= g.time) m.attackModes[mode] = false;
+  }
+  // Native assistance runs after the main player, giving the player first use
+  // of scarce supplies. Its WeakMap timers and potion recovery are actor-local.
+  m.assist = api.assistSettings(m.potionSettings ?? r.assist);
+  Object.assign(m.assist, {
+    autoMagic: false,
+    autoShield: false,
+    flamingSword: false,
+    blazingSword: false,
+  });
+  mercenarySupplies(g, m, () => api.assist(g, m));
+  if (m.mode === "rest") {
+    m.target = 0;
+    return;
+  }
+  if (autoBattleDistance(m, r) > 12 || m.mode === "follow") {
+    m.target = 0;
+    if (
+      autoBattleDistance(m, r) > 2 &&
+      g.time >= Math.max(m.moveAt, m.actionAt)
+    )
+      g.stepTowards(m, r);
+    return;
+  }
+  let config = mercenaryAutoConfigs.get(m);
+  if (!config) {
+    config = autoBattleSettings(
+      { enabled: true, sweep: true, lootEnabled: false, skills: m.autoSkills },
+      g.defs.values(),
+    );
+    mercenaryAutoConfigs.set(m, config);
+  }
+  m.assist.autoBattle = config;
+  mercenarySupplies(g, m, () => autoBattleTick(g, m, api));
+  if (
+    !m.target &&
+    autoBattleDistance(m, r) > 2 &&
+    g.time >= Math.max(m.actionAt, m.moveAt)
+  )
+    g.stepTowards(m, r);
+}
+function mercenaryReset(m, r) {
+  Object.assign(m, {
+    map: r.map,
+    x: r.x,
+    y: r.y,
+    target: 0,
+    stats: {},
+    buffs: [],
+    actionAt: 0,
+    attackAt: 0,
+    moveAt: 0,
+    spellAt: 0,
+    potAt: 0,
+    healAt: 0,
+    regenAt: 10000,
+    potHP: 0,
+    potMP: 0,
+    healHP: 0,
+    attackModes: {},
+    inventory: [],
+    itemHotkeys: [],
+  });
+  delete m.special;
+  delete m.assist;
+  delete m.expires;
+  delete m.nativeHealing;
+  delete m.nativeRecovery;
+  for (const skill of m.skills) skill.CastTime = 0;
+}
+function mercenaryCharacterSave(m, r, time, rules) {
+  if (m.sunPotionAt !== undefined)
+    m.sunPotionAt = Math.max(0, m.sunPotionAt - time);
+  if (m.itemCooldowns)
+    for (const key of Object.keys(m.itemCooldowns))
+      m.itemCooldowns[key] = Math.max(0, m.itemCooldowns[key] - time);
+  m.dxCooldowns ??= {};
+  for (const [key, special] of [
+    ["secondWind", "dxSecondWindReady"],
+    ["cheatDeath", "dxCheatDeathReady"],
+  ]) {
+    const at = m.dxCooldowns[key] ?? m.special?.[special];
+    if (at !== undefined) m.dxCooldowns[key] = Math.max(0, at - time);
+  }
+  mercenaryReset(m, r);
+}
+function mercenaryRemap(r, allocate) {
+  if (!r.mercenary) return;
+  const m = r.mercenary;
+  m.id = allocate();
+  m.master = r.id;
+  for (const i of m.equipment) if (i) i.uid = allocate();
+}
+function validateMercenary(m, r, rules, actor, item, integer) {
+  const invalid = () => {
+    throw mercenaryError("invalid");
+  };
+  if (
+    !m ||
+    typeof m !== "object" ||
+    m.isMercenary !== true ||
+    m.kind !== "player" ||
+    m.master !== r.id ||
+    m.friendly !== true ||
+    m.mercenary !== undefined ||
+    !["Warrior", "Wizard", "Taoist"].includes(m.job) ||
+    !["Male", "Female"].includes(m.gender) ||
+    m.level !== r.level ||
+    typeof m.name !== "string" ||
+    m.name.length > 100 ||
+    typeof m.dead !== "boolean" ||
+    !Number.isFinite(m.mp) ||
+    m.mp < 0 ||
+    m.hp < 0 ||
+    (m.dead && m.hp !== 0) ||
+    !["assist", "follow", "rest"].includes(m.mode) ||
+    !Array.isArray(m.equipment) ||
+    m.equipment.length !== 15 ||
+    m.equipment[13] !== null ||
+    !Array.isArray(m.inventory) ||
+    m.inventory.length ||
+    [m.itemHotkeys, m.storage, m.questInventory].some(
+      (a) => !Array.isArray(a) || a.length,
+    ) ||
+    m.gold !== 0 ||
+    m.xp !== 0 ||
+    !Array.isArray(m.skills) ||
+    m.skills.length > rules.skills.length ||
+    new Set(m.skills.map((s) => s?.Spell)).size !== m.skills.length ||
+    ![
+      m.spellAt,
+      m.potAt,
+      m.healAt,
+      m.regenAt,
+      m.potHP,
+      m.potMP,
+      m.healHP,
+    ].every((n) => integer(n)) ||
+    !m.attackModes ||
+    typeof m.attackModes !== "object" ||
+    Array.isArray(m.attackModes)
+  )
+    invalid();
+  if (
+    m.autoSkills !== null &&
+    (!Array.isArray(m.autoSkills) ||
+      m.autoSkills.length > rules.skills.length ||
+      m.autoSkills.some((s) => !m.skills.some((k) => k.Spell === s)))
+  )
+    invalid();
+  const cfg = m.potionSettings;
+  if (
+    cfg !== null &&
+    (!cfg ||
+      typeof cfg !== "object" ||
+      ["hpEnabled", "mpEnabled"].some((k) => typeof cfg[k] !== "boolean") ||
+      !integer(cfg.hpPercent, 1, 99) ||
+      !integer(cfg.mpPercent, 1, 99))
+  )
+    invalid();
+  actor(m);
+  for (const i of m.equipment) if (i !== null) item(i);
+  for (const s of m.skills)
+    if (
+      !s ||
+      !rules.skills.some((d) => d.Spell === s.Spell) ||
+      !integer(s.Level, 0, 7) ||
+      !integer(s.Key, 0, 8) ||
+      !integer(s.Experience) ||
+      !integer(s.CastTime)
+    )
+      invalid();
+}
+function installMercenaries(Game, api) {
+  const proto = Game.prototype;
+  const {
+    tick,
+    command,
+    save,
+    restore,
+    start,
+    bringPets,
+    die,
+    damage,
+    gainXP,
+    ai,
+    enterStandingPortal,
+    move,
+  } = proto;
+  proto.tick = function (ms) {
+    const r = this.me;
+    if (r?.mercenary) {
+      mercenarySyncLevel(this, r);
+      mercenaryPlace(this, r);
+    }
+    tick.call(this, ms);
+    if (r) mercenaryTick(this, r, api);
+  };
+  proto.start = function (id) {
+    for (const r of this.roles)
+      if (r.mercenary) mercenaryDetach(this, r.mercenary);
+    const result = start.call(this, id);
+    if (this.me?.mercenary) {
+      const m = this.me.mercenary;
+      mercenarySyncLevel(this, this.me);
+      this.refresh(m);
+      mercenaryPlace(this, this.me, true);
+    }
+    return result;
+  };
+  proto.bringPets = function (r) {
+    bringPets.call(this, r);
+    if (r.mercenary) {
+      mercenaryPlace(this, r);
+      bringPets.call(this, r.mercenary);
+    }
+  };
+  proto.enterStandingPortal = function (r, ...args) {
+    if (!r.isMercenary) return enterStandingPortal.call(this, r, ...args);
+  };
+  proto.move = function (a, dir, steps = 1) {
+    if (a.isMercenary) {
+      const owner = partyOwner(this, a),
+        v = autoBattleVectors[dir];
+      if (!owner || owner.dead || !v) return false;
+      const next = { x: a.x + v[0] * steps, y: a.y + v[1] * steps };
+      if (
+        autoBattleDistance(next, owner) > 12 &&
+        autoBattleDistance(next, owner) >= autoBattleDistance(a, owner)
+      )
+        return false;
+    }
+    return move.call(this, a, dir, steps);
+  };
+  proto.gainXP = function (r, ...args) {
+    if (r.isMercenary === true) return;
+    const result = gainXP.call(this, r, ...args);
+    mercenarySyncLevel(this, r);
+    return result;
+  };
+  proto.damage = function (source, target, ...args) {
+    if (sameParty(this, source, target)) return 0;
+    return damage.call(this, source, target, ...args);
+  };
+  proto.die = function (a, killer) {
+    if (a.isMercenary === true) return mercenaryDead(this, a, killer);
+    const wasDead = a.dead;
+    const result = die.call(this, a, killer);
+    const owner = partyOwner(this, killer),
+      m = owner?.mercenary;
+    if (
+      !wasDead &&
+      a.dead &&
+      a.kind === "monster" &&
+      !a.friendly &&
+      m &&
+      !m.dead &&
+      !owner.dead &&
+      owner.map === a.map
+    ) {
+      const xp = Number(
+        a.special?.trialXP ?? this.monsters.get(a.definition)?.Experience ?? 0,
+      );
+      api.shareXP(this, m, a, xp);
+      api.spiritXP(this, m, xp, a);
+    }
+    if (a.dead && a.mercenary) {
+      mercenaryDetach(this, a.mercenary);
+      this.dismissPets(a.mercenary);
+      this.events = this.events.filter(
+        (e) => e.source !== a.mercenary.id && e.target !== a.mercenary.id,
+      );
+    }
+    return result;
+  };
+  proto.ai = function (a, r) {
+    const master = a.master && this.actor(a.master);
+    if (master?.isMercenary === true) {
+      if (
+        master.dead ||
+        partyOwner(this, master)?.dead ||
+        master.mode !== "assist"
+      ) {
+        a.target = 0;
+        if (
+          !master.dead &&
+          !partyOwner(this, master)?.dead &&
+          this.time >= a.moveAt &&
+          autoBattleDistance(a, master) > 2
+        )
+          this.stepTowards(a, master);
+        return;
+      }
+      return ai.call(this, a, master);
+    }
+    return ai.call(this, a, r);
+  };
+  proto.save = function (...args) {
+    for (const r of this.roles) mercenarySyncLevel(this, r);
+    const s = save.call(this, ...args);
+    for (const map of Object.values(s.maps))
+      map.actors = map.actors.filter((a) => a.isMercenary !== true);
+    return s;
+  };
+  proto.restore = function (s) {
+    const result = restore.call(this, s);
+    for (const r of this.roles)
+      if (r.mercenary) {
+        const m = r.mercenary;
+        m.master = r.id;
+        m.inventory = [];
+        m.itemHotkeys = [];
+        this.refresh(m);
+      }
+    return result;
+  };
+  proto.command = function (type, data = {}) {
+    if (!type.startsWith("Mercenary")) return command.call(this, type, data);
+    const r = this.me;
+    if (!r || r.dead) throw mercenaryError("alive");
+    let m = r.mercenary;
+    if (type === "MercenaryHire") {
+      mercenaryRequireTown(this, r);
+      if (r.level < 20) throw mercenaryError("level");
+      if (!["Warrior", "Wizard", "Taoist"].includes(data.job))
+        throw mercenaryError("class");
+      if (m && m.equipment.some(Boolean)) throw mercenaryError("unequip");
+      if (r.gold < 200000) throw mercenaryError("gold");
+      const next = mercenaryCreate(this, r, data.job);
+      if (m) {
+        mercenaryDetach(this, m);
+        this.dismissPets(m);
+      }
+      r.gold -= 200000;
+      r.mercenary = next;
+      mercenaryPlace(this, r, true);
+      return;
+    }
+    if (!m) throw mercenaryError("missing");
+    if (type === "MercenaryRevive") {
+      mercenaryRequireTown(this, r);
+      if (!m.dead) throw mercenaryError("notDead");
+      if (r.gold < 100000) throw mercenaryError("gold");
+      mercenaryReset(m, r);
+      this.refresh(m);
+      m.dead = false;
+      m.hp = m.maxHP;
+      m.mp = m.maxMP;
+      r.gold -= 100000;
+      mercenaryPlace(this, r, true);
+    } else if (type === "MercenaryMode") {
+      if (!["assist", "follow", "rest"].includes(data.mode))
+        throw mercenaryError("invalid");
+      m.mode = data.mode;
+      m.target = 0;
+      autoBattleStates.delete(m);
+    } else if (type === "MercenarySettings") {
+      if (
+        !Array.isArray(data.skills) ||
+        data.skills.some((s) => !m.skills.some((k) => k.Spell === s))
+      )
+        throw mercenaryError("invalid");
+      m.autoSkills = [...new Set(data.skills)];
+      m.potionSettings = data.inheritPotions ? null : api.assistSettings(data);
+      mercenaryAutoConfigs.delete(m);
+      autoBattleStates.delete(m);
+    } else if (
+      ["MercenaryEquip", "MercenaryUnequip", "MercenaryLearn"].includes(type)
+    ) {
+      const uid = Number(data.UniqueID);
+      if (type === "MercenaryLearn") {
+        if (m.dead) throw mercenaryError("alive");
+        const i = r.inventory.find((i) => i?.uid === uid);
+        if (!i || this.defs.get(i.id)?.Type !== "Book")
+          throw mercenaryError("book");
+        mercenarySupplies(this, m, () => this.useItem(m, uid));
+        mercenaryAutoConfigs.delete(m);
+        if (m.autoSkills !== null) {
+          m.autoSkills = m.autoSkills.filter((s) =>
+            m.skills.some((k) => k.Spell === s),
+          );
+          const learned = this.defs.get(i.id)?.Spell;
+          if (
+            learned &&
+            m.skills.some((s) => s.Spell === learned) &&
+            !m.autoSkills.includes(learned)
+          )
+            m.autoSkills.push(learned);
+        }
+      } else {
+        if (type === "MercenaryEquip") {
+          const i = r.inventory.find((i) => i?.uid === uid);
+          if (!i || this.defs.get(i.id)?.Type === "Mount")
+            throw mercenaryError("invalid");
+        }
+        mercenarySupplies(this, m, () =>
+          this.commandFor(
+            m,
+            type === "MercenaryEquip" ? "EquipItem" : "RemoveItem",
+            data,
+          ),
+        );
+      }
+      this.refresh(m);
+    } else throw mercenaryError("invalid");
+  };
+}
+
+installMercenaries(Ge, {
+  cast: wt,
+  toggle: Yt,
+  cost: le,
+  damage: magicDamage,
+  coefficient: dreamCoefficient,
+  poison: poisoningDamage,
+  outgoing: ao,
+  dirs: F,
+  reach: canReachDreamSpell,
+  portals: Ui,
+  summonIds: js,
+  sight: We,
+  hydraStats,
+  visible: St,
+  qualityPoints: ke,
+  profile: $,
+  pending: (r) => Le.has(r) || tt.has(r),
+  assist: eo,
+  assistSettings: ri,
+  shareXP: bs,
+  spiritXP: ms,
 });
 
 
@@ -18911,7 +19588,7 @@ function Ir(e, t, a, i, n, s, periodicDamage = false) {
   const periodicPoison =
     periodicDamage && t.kind === "player" && n === "Poisoning" && s === "None";
   if (s === "None" && !periodicPoison) return i;
-  const o = t.kind === "player" ? t : t.friendly ? e.roles.find((l) => l.id === t.master) : void 0;
+  const o = t.kind === "player" ? t : t.friendly ? e.actor(t.master) : void 0;
   if (!o) return i;
   if (t.kind !== "player")
     return (
@@ -19250,6 +19927,7 @@ function Y(e, t) {
     for (const o of i.skills) o.CastTime = 0;
     for (const o of Object.values(i.buyback || {})) for (const r of o) r.buybackAt = 0;
   }
+  for (const role of a) if (role.mercenary) mercenaryCharacterSave(role.mercenary, role, e.time, t);
   return {
     ...(e.gameId
       ? {
@@ -19778,6 +20456,7 @@ function ne(e, t) {
       m.forEach(p);
     }
   }
+  for (const role of n.roles) if (role.mercenary !== undefined) validateMercenary(role.mercenary, role, t, g, p, s);
   for (const [f, v] of Object.entries(n.maps)) {
     if (v.omaNorthwestPlacement !== void 0 && (Number(f) !== 1001 || v.omaNorthwestPlacement !== 1))
       throw new b(message("storage.map"));
@@ -19927,7 +20606,7 @@ function Vr(e, t, a, i, n = {}) {
     const y = g,
       f = c[String(y.id)],
       v = s.roles.findIndex((m) => m.id === f);
-    ((y.id = v >= 0 ? f : p()), delete y.master, delete y.item);
+    (((y.id = v >= 0 ? f : p(), mercenaryRemap(y, p), y.id)), delete y.master, delete y.item);
     const x = new Map();
     for (const m of [
       ...y.inventory,
@@ -19980,7 +20659,7 @@ function Ur(e) {
     n = new Map();
   for (const s of t.roles) {
     const o = new Map();
-    (i.set(s, o), (s.id = a++), delete s.master, delete s.item);
+    (i.set(s, o), ((s.id = a++, mercenaryRemap(s, () => a++), s.id)), delete s.master, delete s.item);
     for (const r of [
       ...s.inventory,
       ...s.equipment,
@@ -20100,7 +20779,10 @@ function _r(e) {
   for (const a of Object.keys(e).sort())
     if (!(Xr.has(a) || e[a] === void 0))
       if (Jr.has(a)) t[a] = ba(e[a]);
-      else if (a === "equipment") t[a] = (e[a] || []).map(itemProgress);
+      else if (a === "mercenary") {
+ const m = e[a];
+ t[a] = {job:m.job, gender:m.gender, level:m.level, dead:m.dead, mode:m.mode, autoSkills:m.autoSkills, potionSettings:m.potionSettings, equipment:m.equipment.map(itemProgress), skills:m.skills.filter(s=>!s.temporary).map(({CastTime,Key,...s})=>s).sort((a,b)=>a.Spell.localeCompare(b.Spell)), spiritProgress:m.spiritProgress};
+ } else if (a === "equipment") t[a] = (e[a] || []).map(itemProgress);
       else if (a === "buyback")
         t[a] = Object.fromEntries(
           Object.keys(e[a] || {})
@@ -20821,6 +21503,13 @@ async function sc(e, t, a) {
         "UnlockStoragePage",
         "BindItemHotkey",
         "SetAssist",
+        "MercenaryHire",
+        "MercenaryRevive",
+        "MercenaryEquip",
+        "MercenaryUnequip",
+        "MercenaryLearn",
+        "MercenaryMode",
+        "MercenarySettings",
         "UseItemHotkey",
         "SplitItem",
         "DropItem",
@@ -20885,8 +21574,8 @@ function rc() {
   xe += Math.min(t, 200);
   let a = 0;
   for (; xe >= 20 && a++ < 10; ) (S.tick(20), (xe -= 20));
-  S.time - ct >= 3e4 &&
-    ((ct = S.time),
+  (S.mercenaryDirty || S.time - ct >= 3e4) &&
+    ((ct = S.time, S.mercenaryDirty = false),
     (Tt = Tt.then(se).catch((i) =>
       Bt.postMessage({
         error: String(i),

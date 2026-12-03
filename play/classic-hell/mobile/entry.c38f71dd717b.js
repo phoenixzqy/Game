@@ -3735,6 +3735,8 @@ function installV2(ctx, hooks) {
       },
       "assist",
     );
+    const mercenary = $("#mercenary-launch");
+    if (mercenary) tile(mercenary.textContent, "", () => { closeHub(); mercenary.click(); }, "pet");
     const autoBattle = $("#auto-battle-launch");
     if (autoBattle)
       tile(

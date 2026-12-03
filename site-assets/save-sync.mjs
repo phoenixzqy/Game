@@ -75,7 +75,10 @@ export function roleProgress(role) {
   for (const key of Object.keys(role).sort()) {
     if (volatileRole.has(key) || role[key] === undefined) continue;
     if (bags.has(key)) result[key] = bagProgress(role[key]);
-    else if (key === "equipment") result[key] = (role[key] || []).map(itemProgress);
+    else if (key === "mercenary") {
+ const m = role[key];
+ result[key] = {job:m.job, gender:m.gender, level:m.level, dead:m.dead, mode:m.mode, autoSkills:m.autoSkills, potionSettings:m.potionSettings, equipment:m.equipment.map(itemProgress), skills:m.skills.filter(s=>!s.temporary).map(({CastTime,Key,...s})=>s).sort((a,b)=>a.Spell.localeCompare(b.Spell)), spiritProgress:m.spiritProgress};
+ } else if (key === "equipment") result[key] = (role[key] || []).map(itemProgress);
     else if (key === "buyback")
       result[key] = Object.fromEntries(
         Object.keys(role[key] || {})
