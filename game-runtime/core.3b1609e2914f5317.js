@@ -11180,9 +11180,11 @@ function Hi(e, t, a) {
       N = Number(C.DreamGrade),
       R = forgePoints(r);
     if (
-      !C.DreamType ||
-      (["dismantle", "enhance", "reset", "crystal"].includes(o) &&
-        !e.rules.adaptations.dreamRuntime?.statPools[String(C.DreamType)])
+      o === "dismantle"
+        ? !isBagEquipment(C)
+        : !C.DreamType ||
+          (["enhance", "reset", "crystal"].includes(o) &&
+            !e.rules.adaptations.dreamRuntime?.statPools[String(C.DreamType)])
     )
       throw new b(message("core.forge.forgeQuote.436bf1d625"));
     if (o === "identify") throw new b(message("core.forge.forgeQuote.66a920f6f4"));
@@ -11274,7 +11276,8 @@ function Hi(e, t, a) {
           points: R,
         })));
     } else {
-      if (N < 2 || N > 6) throw new b(message("core.forge.forgeQuote.3d24a74942"));
+      if (N < 2 || (o !== "dismantle" && N > 6))
+        throw new b(message("core.forge.forgeQuote.3d24a74942"));
       if (o === "dismantle") {
         assertEquipmentDisposable(r);
         for (const I of ["MaxDC", "MaxMC", "MaxSC"]) {

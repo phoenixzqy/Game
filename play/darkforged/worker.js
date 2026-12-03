@@ -11731,9 +11731,11 @@ function forgeQuote(g, r, data) {
       grade = Number(def.DreamGrade),
       points = forgePoints(target);
     if (
-      !def.DreamType ||
-      (["dismantle", "enhance", "reset", "crystal"].includes(mode) &&
-        !g.rules.adaptations.dreamRuntime?.statPools[String(def.DreamType)])
+      mode === "dismantle"
+        ? !isBagEquipment(def)
+        : !def.DreamType ||
+          (["enhance", "reset", "crystal"].includes(mode) &&
+            !g.rules.adaptations.dreamRuntime?.statPools[String(def.DreamType)])
     )
       throw new LocalizedError(message("core.forge.forgeQuote.436bf1d625"));
     if (mode === "identify") {
@@ -11819,7 +11821,7 @@ function forgeQuote(g, r, data) {
       gold = cfg.fees.reset * Math.max(1, grade - 6) * points;
       description = message("forge.resetDescription", { points });
     } else {
-      if (grade < 2 || grade > 6)
+      if (grade < 2 || (mode !== "dismantle" && grade > 6))
         throw new LocalizedError(message("core.forge.forgeQuote.3d24a74942"));
       if (mode === "dismantle") {
         assertDxDisposable(g, target);
