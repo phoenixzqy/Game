@@ -1570,6 +1570,7 @@ import { paintSkillIcon, SinglePlayerEffects } from "./visuals.js";
 import { localAPI } from "./transport.js";
 import { shouldPlayHurt } from "./player-animation.js";
 
+import { HiDpiRenderer } from "./hidpi-renderer.js";
 
 import { orderQuestDefinitions } from "./quest-order.js";
 import { characterEquipmentLayout, characterArt } from "./character-panel.js";
@@ -1667,13 +1668,14 @@ const equipmentQuality = (item) => {
 const $ = (s) => document.querySelector(s),
   canvas = $("#world"),
   ctx = canvas.getContext("2d");
+const hidpiRenderer = new HiDpiRenderer(canvas, "classic-hell", i18n.locale);
 function gamePoint(e) {
   const turned = mobile?.gamePoint?.(e);
   if (turned) return turned;
   const r = (mobileMode ? canvas : $("#stage")).getBoundingClientRect();
   return {
-    x: ((e.clientX - r.left) * canvas.width) / r.width,
-    y: ((e.clientY - r.top) * canvas.height) / r.height,
+    x: ((e.clientX - r.left) * screen.w) / r.width,
+    y: ((e.clientY - r.top) * screen.h) / r.height,
   };
 }
 const esc = (v) =>
@@ -2592,6 +2594,7 @@ function systemMenu() {
   const w = makeWindow("system", i18n.t("system.title"), "system-window");
   w.body.innerHTML = `${gameAccountMarkup()}<p id="game-version"></p><a class="site-system-guide" href="${esc(i18n.path("/Game/games/classic-hell/guides/"))}" target="_blank" rel="noopener">${esc(i18n.t("site.game.guide"))}</a><button id="save-game">${esc(cloudMessages(i18n.locale).saveLocal)}</button><button id="force-update">${esc(i18n.t("system.update"))}</button><button id="cloud-account">${esc(gistCloudMessages(i18n.locale).title)}</button><button id="select-character">${esc(i18n.t("system.characters"))}</button><button id="offline-download">${esc(i18n.t("system.offline"))}</button><p id="offline-progress" role="status"></p><small data-focus-preference-hint>${esc(i18n.t("system.background"))}</small>`;
   audio().mount(w.body);
+  hidpiRenderer.mount(w.body);
   w.body.prepend(
     i18n.picker({
       beforeSwitch: async () => {
@@ -2663,8 +2666,7 @@ function systemMenu() {
 function resize() {
   if (mobile) {
     screen = mobile.layout();
-    canvas.width = screen.w;
-    canvas.height = screen.h;
+    hidpiRenderer.resize(screen.w, screen.h);
     syncAutoBattleViewport();
     return;
   }
@@ -2679,8 +2681,7 @@ function resize() {
     if (screen.w) pauseControl();
   }
   screen = { w: view.w, h: view.h };
-  if (canvas.width !== view.w) canvas.width = view.w;
-  if (canvas.height !== view.h) canvas.height = view.h;
+  hidpiRenderer.resize(view.w, view.h);
   const style = document.documentElement.style;
   style.setProperty("--game-width", view.w + "px");
   style.setProperty("--game-height", view.h + "px");
@@ -2782,6 +2783,7 @@ function render(now) {
   groundLabels.length = 0;
   metrics.questMarkers = [];
   metrics.frames++;
+  hidpiRenderer.resize(screen.w, screen.h);
   ctx.fillStyle = "#111";
   ctx.fillRect(0, 0, screen.w, screen.h);
   if (!world || !state?.me || state.stage !== "Game" || world.id !== state.me.map) return;
@@ -546218,8 +546220,7 @@ async function bootMobile() {
     hit: (p) => hitActor(p.x + Math.round(camera.x), p.y + Math.round(camera.y)),
     viewport: (w, h, scale) => {
       screen = { w: Math.round(w / scale), h: Math.round(h / scale) };
-      if (canvas.width !== screen.w) canvas.width = screen.w;
-      if (canvas.height !== screen.h) canvas.height = screen.h;
+      hidpiRenderer.resize(screen.w, screen.h);
       syncAutoBattleViewport();
     },
     pause: (paused) => localAPI("pause", { paused }, eventCursor),

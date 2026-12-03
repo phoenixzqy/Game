@@ -1,4 +1,4 @@
-const CACHE = "backmir-classic-hell-pages-762b43d5cbb5b5a9";
+const CACHE = "backmir-classic-hell-pages-897b922227987582";
 const OFFLINE_ASSETS = (function createOfflineAssets({
   storage = globalThis.caches,
   baseURL = globalThis.location?.href,
@@ -335,6 +335,7 @@ const LANGUAGE_ASSETS = {
     ],
   },
   SHELL = [
+    "./hidpi-renderer.js",
     "/Game/site-assets/game-preferences.mjs",
     "/Game/site-assets/game-update.mjs",
     "./cloud/gist-client.mjs",
