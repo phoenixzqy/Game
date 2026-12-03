@@ -12,6 +12,115 @@ function viewportActorRange(width, height) {
   );
 }
 
+// Shared by the three combat runtimes. Values aggregate through normal equipment stats.
+function skillAffixAmount(r, key) {
+  return Math.min(5, Math.max(0, Math.trunc(r.stats?.[key] || 0)));
+}
+function skillAreaBonus(r) {
+  return skillAffixAmount(r, "AffixAreaBonus");
+}
+function capSkillAffixes(r) {
+  for (const key of ["AffixExtraTargets", "AffixAreaBonus"])
+    if (r.stats[key] !== undefined) r.stats[key] = skillAffixAmount(r, key);
+}
+function skillAreaVisualBase(g, r, spell) {
+  const skill = g.skill(r, spell);
+  if (spell === "BlessedArmour") return skill?.d.DreamSkill ? 1 : 3;
+  if (spell === "LionRoar")
+    return skill?.d.DreamSkill ? Math.min(4, skill.level + 1) : 2;
+  if (spell === "Poisoning") return skill?.d.Range || 7;
+  if (spell === "FlashSlash") return (skill?.level || 1) + 1;
+}
+function skillTileDistance(a, b) {
+  return Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y));
+}
+function skillAffixTargets(g, r, spell, primary, eligible) {
+  const targets = [primary],
+    count = skillAffixAmount(r, "AffixExtraTargets");
+  if (!count) return targets;
+  const friendly = sameParty(g, r, primary) ||
+      ["Healing", "Purification", "PetEnhancer", "UltimateEnhancer"].includes(spell) ||
+      (spell === "Revelation" && !!primary.friendly),
+    range = g.skill(r, spell)?.d.Range || 0;
+  const pool = (friendly ? partyAllies(g, r) : g.map(r.map).actors).filter(
+    (a) =>
+      a.id !== primary.id &&
+      !a.dead &&
+      a.map === r.map &&
+      skillTileDistance(r, a) <= range &&
+      (friendly ||
+        (a.kind === "monster" && !a.friendly && !sameParty(g, r, a) && targetableMonster(a))) &&
+      canReachDreamSpell(g, r, spell, a) &&
+      (!eligible || eligible(a)),
+  );
+  while (pool.length && targets.length <= count) {
+    const [a] = pool.splice(g.rng.next(pool.length), 1);
+    targets.push(a);
+    g.emit("SkillRepeat", {
+      ObjectID: r.id,
+      Spell: spell,
+      Target: { x: a.x, y: a.y },
+      TargetID: a.id,
+    });
+  }
+  return targets;
+}
+function skillAffixEach(g, r, spell, primary, apply, eligible) {
+  for (const a of skillAffixTargets(g, r, spell, primary, eligible)) {
+    const first = g.nextOrder;
+    apply(a);
+    if (a !== primary)
+      for (const event of g.events)
+        if (event.order >= first) event.affixRepeat = true;
+  }
+}
+// Dilate the forward line in tile space, without reaching behind the caster.
+function skillLineContains(r, a, vector, length, minimum = 1, angled = false) {
+  const bonus = skillAreaBonus(r),
+    [dx, dy] = vector;
+  if (angled) {
+    const facing = direction(r, { x: r.x + dx, y: r.y + dy });
+    if (!bonus)
+      return (
+        skillTileDistance(r, a) >= minimum &&
+        skillTileDistance(r, a) <= length &&
+        direction(r, a) === facing
+      );
+    if (
+      (a.x - r.x) * dx + (a.y - r.y) * dy <= 0 ||
+      skillTileDistance(r, a) > length + bonus
+    )
+      return false;
+    for (let y = r.y - length; y <= r.y + length; y++)
+      for (let x = r.x - length; x <= r.x + length; x++) {
+        const cell = { x, y };
+        if (
+          skillTileDistance(r, cell) >= minimum &&
+          direction(r, cell) === facing &&
+          skillTileDistance(a, cell) <= bonus
+        )
+          return true;
+      }
+    return false;
+  }
+  if (!bonus)
+    return Array.from(
+      { length: length - minimum + 1 },
+      (_, i) => i + minimum,
+    ).some((step) => a.x === r.x + dx * step && a.y === r.y + dy * step);
+  if (
+    (a.x - r.x) * dx + (a.y - r.y) * dy <= 0 ||
+    skillTileDistance(r, a) > length + bonus
+  )
+    return false;
+  for (let step = minimum; step <= length + bonus; step++)
+    if (
+      skillTileDistance(a, { x: r.x + dx * step, y: r.y + dy * step }) <= bonus
+    )
+      return true;
+  return false;
+}
+
 // games/darkforged/singleplayer/core/dream-combat-timing.ts
 function dreamAttackDelay(stats2) {
   return Math.max(600, 1100 - 50 * (stats2.AttackSpeed || 0));
@@ -5931,6 +6040,8 @@ Object.assign(stats, {
   1007: "NativePhysicalAbsorbPercent",
   1008: "NativeMagicAbsorbPercent",
   1010: "AffixDamagePercent",
+    1034: "AffixExtraTargets",
+    1035: "AffixAreaBonus",
 });
 var classAffixJobs = {
   1020: "Warrior",
@@ -5954,7 +6065,7 @@ Object.assign(stats, {
 });
 var h5AffixTypes = /* @__PURE__ */ new Set([
   1001, 1002, 1003, 1004, 1005, 1006, 1007, 1008, 1009, 1010, 1020, 1021, 1022, 1023, 1024, 1025,
-  1026, 1027, 1028, 1029, 1030, 1031, 1032, 1033,
+  1026, 1027, 1028, 1029, 1030, 1031, 1032, 1033, 1034, 1035,
 ]);
 function equipmentSupportsAffixJob(def, job) {
   if (["Warrior", "Wizard", "Taoist"].includes(def.RequiredClass)) return def.RequiredClass === job;
@@ -6819,10 +6930,7 @@ function summonDream(g, r, d, l) {
   const growth = spirit ? spiritGrowth(g, r) : null;
   const initial = spirit
       ? growth.progress.level
-      : Math.min(
-          7,
-          stage + Math.max(0, l - learned) + (id === 116 ? 3 : 0),
-        ),
+      : Math.min(7, stage + Math.max(0, l - learned) + (id === 116 ? 3 : 0)),
     cap = summonPetCap(l, r.stats["PetLevel:" + d.Spell] || 0, d);
   for (const a of old) {
     a.special.petLevel = Math.max(initial, Number(a.special.petLevel || 0));
@@ -6875,7 +6983,10 @@ function castDream(g, r, d, data) {
   const cost = skillCost(d, l, r.stats);
   if (r.mp < cost) throw new LocalizedError(message("core.dream-magic.castDream.26f1ab23c0"));
   let target = spell === "Poisoning" ? r : g.actor(Number(data.TargetID));
-  const loc = { x: Number(data.Location?.X ?? r.x), y: Number(data.Location?.Y ?? r.y) };
+  const loc = {
+    x: Number(data.Location?.X ?? r.x),
+    y: Number(data.Location?.Y ?? r.y),
+  };
   if (!Number.isFinite(loc.x) || !Number.isFinite(loc.y))
     throw new LocalizedError(message("core.dream-magic.castDream.a817ce95ed"));
   const center = target ?? loc;
@@ -6903,7 +7014,7 @@ function castDream(g, r, d, data) {
     return e;
   };
   const area = (at, radius, value, delay = 500, defence = "MAC") => {
-    for (const a of enemies(g, r).filter((a2) => distance(a2, at) <= radius))
+    for (const a of enemies(g, r).filter((a2) => distance(a2, at) <= radius + skillAreaBonus(r)))
       hit(a, value, delay, defence);
   };
   let action;
@@ -6917,8 +7028,14 @@ function castDream(g, r, d, data) {
       const a = enemy2();
       if (!canReachDreamSpell(g, r, spell, a))
         throw new LocalizedError(message("skill.projectileObstructed"));
-      action = () => hit(a, power(spell === "SoulFireBall" ? "SC" : "MC") *
-        (spell === "SoulFireBall" && skill.s.Level >= 4 ? 2 : 1));
+      action = () => {
+        for (const recipient of skillAffixTargets(g, r, spell, a))
+          hit(
+            recipient,
+            power(spell === "SoulFireBall" ? "SC" : "MC") *
+              (spell === "SoulFireBall" && skill.s.Level >= 4 ? 2 : 1),
+          );
+      };
       break;
     }
     case "FireBang":
@@ -6946,7 +7063,10 @@ function castDream(g, r, d, data) {
         g.emit("SpellChain", {
           Spell: spell,
           Segments: targets.map((b, i) => ({
-            From: { x: (i ? targets[i - 1] : r).x, y: (i ? targets[i - 1] : r).y },
+            From: {
+              x: (i ? targets[i - 1] : r).x,
+              y: (i ? targets[i - 1] : r).y,
+            },
             To: { x: b.x, y: b.y },
             Delay: i * 300,
           })),
@@ -6956,13 +7076,13 @@ function castDream(g, r, d, data) {
     }
     case "ThunderStorm":
       action = () => {
-        for (const a of enemies(g, r).filter((a2) => distance(a2, r) <= 2))
+        for (const a of enemies(g, r).filter((a2) => distance(a2, r) <= 2 + skillAreaBonus(r)))
           hit(a, Math.floor(power() / (distance(a, r) > 1 ? 2 : 1)));
       };
       break;
     case "MeteorStrike":
       action = () => {
-        for (const a of enemies(g, r).filter((a2) => distance(a2, center) <= 1))
+        for (const a of enemies(g, r).filter((a2) => distance(a2, center) <= 1 + skillAreaBonus(r)))
           for (let i = 0; i < 3; i++) {
             const e = hit(a, power(), 2500 + i * 700);
             delete e.location;
@@ -6992,13 +7112,17 @@ function castDream(g, r, d, data) {
     case "Healing": {
       const a =
         target && !target.dead && (target.id === r.id || sameParty(g, r, target)) ? target : r;
-      action = () => g.schedule("heal", 500, r, a, power("SC"), "None", spell);
+      target = a;
+      action = () => {
+        for (const recipient of skillAffixTargets(g, r, spell, a, (ally) => ally.hp < ally.maxHP))
+          g.schedule("heal", 500, r, recipient, power("SC"), "None", spell);
+      };
       break;
     }
     case "MassHealing":
       action = () => {
         for (const a of partyAllies(g, r).filter(
-          (a2) => a2.map === r.map && distance(a2, center) <= 1,
+          (a2) => a2.map === r.map && distance(a2, center) <= 1 + skillAreaBonus(r),
         ))
           g.schedule("heal", 500, r, a, power("SC"), "None", spell);
       };
@@ -7006,7 +7130,9 @@ function castDream(g, r, d, data) {
     case "Poisoning": {
       action = () => {
         const duration = (20 + l * 7 + nativeAbility(g, r, "SC") * 2) * 1e3;
-        for (const a of enemies(g, r).filter((a) => distance(r, a) <= d.Range)) {
+        for (const a of enemies(g, r).filter(
+          (a) => distance(r, a) <= d.Range + skillAreaBonus(r),
+        )) {
           const b = g.buff(a, "Green", duration, poisoningDamage(l, r.stats), {}, r.id, spell);
           if (b) b.interval = 1e3;
           g.buff(a, "DreamPoisonArmour", duration, Math.min(100, 4 * l), {}, r.id, spell);
@@ -7016,16 +7142,18 @@ function castDream(g, r, d, data) {
     }
     case "GhostBurn": {
       const a = enemy2();
-      action = () =>
-        g.buff(
-          a,
-          "GhostBurn",
-          5e3 + 3e3 * l + Math.trunc(nativeAbility(g, r, "SC") / 10),
-          0,
-          { MinDCRatePercent: -(3 + 2 * l), MaxDCRatePercent: -(3 + 2 * l) },
-          r.id,
-          spell,
-        );
+      action = () => {
+        for (const recipient of skillAffixTargets(g, r, spell, a))
+          g.buff(
+            recipient,
+            "GhostBurn",
+            5e3 + 3e3 * l + Math.trunc(nativeAbility(g, r, "SC") / 10),
+            0,
+            { MinDCRatePercent: -(3 + 2 * l), MaxDCRatePercent: -(3 + 2 * l) },
+            r.id,
+            spell,
+          );
+      };
       break;
     }
     case "Hiding":
@@ -7036,7 +7164,7 @@ function castDream(g, r, d, data) {
         const sc = nativeAbility(g, r, "SC"),
           duration = sc < 70 ? sc * 8e3 : sc * 3e3 + 35e4;
         for (const a of partyAllies(g, r).filter(
-          (a2) => a2.map === r.map && distance(a2, center) <= 1,
+          (a2) => a2.map === r.map && distance(a2, center) <= 1 + skillAreaBonus(r),
         )) {
           const value = a.id === r.id ? 2 * l * (1 + Math.trunc((r.level - 1) / 10)) : 2 * l;
           g.buff(
@@ -7127,14 +7255,18 @@ function castDream(g, r, d, data) {
     case "BeastArmour": {
       const pet = pets(g, r).find(
         (a) =>
-          [14, 62].includes(g.monsters.get(a.definition)?.DreamOriginalId) && !a.special?.nativeBeastArmourRank,
+          [14, 62].includes(g.monsters.get(a.definition)?.DreamOriginalId) &&
+          !a.special?.nativeBeastArmourRank,
       );
       if (!pet) throw new LocalizedError(message("core.dream-magic.castDream.019bf7dc80"));
       action = () => {
         pet.special ??= {};
         pet.special.nativeBeastArmourRank = l;
         pet.art = g.rules.monsters.find((m) => m.DreamOriginalId === 82)?.Image || pet.art;
-        pet.name = g.monsters.get(pet.definition)?.DreamOriginalId === 14 ? "SacredBeastGuard" : "\u5723\u517D";
+        pet.name =
+          g.monsters.get(pet.definition)?.DreamOriginalId === 14
+            ? "SacredBeastGuard"
+            : "\u5723\u517D";
         g.refreshActor(pet);
         g.emit("ObjectShow", { ObjectID: pet.id, Duration: 500 });
       };
@@ -7154,7 +7286,7 @@ function castDream(g, r, d, data) {
       action = () => {
         for (const a of enemies(g, r).filter(
           (a2) =>
-            distance(a2, r) <= Math.min(4, l + 1) &&
+            distance(a2, r) <= Math.min(4, l + 1) + skillAreaBonus(r) &&
             g.monsters.get(a2.definition).Level <= r.level - 2,
         ))
           g.buff(a, "LRParalysis", l * 2e3, 0, {}, r.id, spell);
@@ -7162,7 +7294,9 @@ function castDream(g, r, d, data) {
       break;
     case "FlashSlash":
       action = () => {
-        const dir = direction(r, center),
+        const struck = new Set(),
+          origin = { ...r },
+          dir = direction(r, center),
           [dx, dy] = vectors[dir],
           geom = g.geometry.get(r.map);
         r.dir = dir;
@@ -7184,8 +7318,15 @@ function castDream(g, r, d, data) {
             break;
           r.x = x;
           r.y = y;
-          for (const a of enemies(g, r).filter((a2) => a2.x === x && a2.y === y))
+          for (const a of enemies(g, r).filter(
+            (a2) =>
+              !struck.has(a2.id) &&
+              skillTileDistance(a2, { x, y }) <= skillAreaBonus(r) &&
+              (a2.x - origin.x) * dx + (a2.y - origin.y) * dy > 0,
+          )) {
+            struck.add(a.id);
             hit(a, Math.trunc(nativeAbility(g, r, "DC") * (l + 4) * 0.5), 500, "AC");
+          }
         }
       };
       break;
@@ -7201,37 +7342,58 @@ function castDream(g, r, d, data) {
         );
       if (r.level - def.Level < 3)
         throw new LocalizedError(message("core.dream-magic.castDream.fcd380a876"));
-      if (pets(g, r).filter((pet) => (pet.special?.dreamTamed || pet.special?.tameUntil)).length >= (l === 1 ? 1 : 3))
+      if (
+        pets(g, r).filter((pet) => pet.special?.dreamTamed || pet.special?.tameUntil).length >=
+        (l === 1 ? 1 : 3)
+      )
         throw new LocalizedError(message("core.dream-magic.castDream.b245cda302"));
       action = () => {
-        const divisor = Math.max(1, Math.trunc((70 - nativeAbility(g, r, "MC")) / 10));
-        if (g.rng.next(divisor) !== 0) {
-          g.say(message("core.dream-magic.castDream.0b855f3c9e"));
-          return;
+        const recipients = skillAffixTargets(g, r, spell, a, (candidate) => {
+          const monster = g.monsters.get(candidate.definition),
+            required = dreamTameLevel(monster);
+          return (
+            required !== null &&
+            required <= r.level &&
+            r.level - monster.Level >= 3 &&
+            !candidate.special?.elite &&
+            !candidate.special?.nativeAffixType
+          );
+        });
+        for (const a of recipients) {
+          if (
+            pets(g, r).filter((pet) => pet.special?.dreamTamed || pet.special?.tameUntil).length >=
+            (l === 1 ? 1 : 3)
+          )
+            break;
+          const divisor = Math.max(1, Math.trunc((70 - nativeAbility(g, r, "MC")) / 10));
+          if (g.rng.next(divisor) !== 0) {
+            g.say(message("core.dream-magic.castDream.0b855f3c9e"));
+            continue;
+          }
+          if (a.spawn !== void 0) {
+            g.map(a.map).respawns[a.spawn] =
+              g.time + g.region(a.map).spawns[a.spawn].respawnMinutes * 6e4;
+            a.spawn = void 0;
+          }
+          a.friendly = true;
+          a.master = r.id;
+          a.target = 0;
+          a.buffs = [];
+          a.special = {
+            ...a.special,
+            dreamPet: true,
+            dreamTamed: true,
+            petLevel: 0,
+            maxPetLevel: 3,
+            tameUntil: 0,
+          };
+          g.refreshActor(a);
+          g.say(
+            message("core.dream-magic.castDream.76b2142e79", {
+              p0: entityText("monsters", a.definition),
+            }),
+          );
         }
-        if (a.spawn !== void 0) {
-          g.map(a.map).respawns[a.spawn] =
-            g.time + g.region(a.map).spawns[a.spawn].respawnMinutes * 6e4;
-          a.spawn = void 0;
-        }
-        a.friendly = true;
-        a.master = r.id;
-        a.target = 0;
-        a.buffs = [];
-        a.special = {
-          ...a.special,
-          dreamPet: true,
-          dreamTamed: true,
-          petLevel: 0,
-          maxPetLevel: 3,
-          tameUntil: 0,
-        };
-        g.refreshActor(a);
-        g.say(
-          message("core.dream-magic.castDream.76b2142e79", {
-            p0: entityText("monsters", a.definition),
-          }),
-        );
       };
       break;
     }
@@ -7251,6 +7413,8 @@ function castDream(g, r, d, data) {
     Direction: dirs[r.dir],
     Target: { x: center.x, y: center.y },
     TargetID: target?.id || 0,
+    AreaBonus: skillAreaBonus(r),
+    AreaBaseRadius: skillAreaVisualBase(g, r, spell),
   });
 }
 
@@ -7613,12 +7777,12 @@ function completeMagic(g, r, target, e) {
       if (g.rng.next(4 - level) > 0) {
         if (g.rng.next(2) === 0) {
           const skill = g.skill(r, "ElectricShock")?.s;
-          if (skill) g.levelSkill(r, skill);
+          if (skill && !e.affixRepeat) g.levelSkill(r, skill);
         }
         return;
       }
       const shockSkill = g.skill(r, "ElectricShock")?.s;
-      if (shockSkill) g.levelSkill(r, shockSkill);
+      if (shockSkill && !e.affixRepeat) g.levelSkill(r, shockSkill);
       if (g.rng.next(2) > 0) {
         g.buff(target, "Shock", (level * 5 + 10) * 1e3);
         target.target = 0;
@@ -7682,7 +7846,7 @@ function completeMagic(g, r, target, e) {
             a2.kind === "monster" &&
             !a2.dead &&
             !a2.friendly &&
-            distance(a2, e.location) <= 1 &&
+            distance(a2, e.location) <= 1 + (e.areaBonus ?? skillAreaBonus(r)) &&
             g.monsters.get(a2.definition).Level <= r.level + 2,
         )) {
         g.buff(a, "Trap", e.damage);
@@ -7694,7 +7858,7 @@ function completeMagic(g, r, target, e) {
         .map(r.map)
         .actors.filter(
           (a2) =>
-            a2.kind === "monster" && !a2.dead && !a2.friendly && distance(a2, e.location) <= 3,
+            a2.kind === "monster" && !a2.dead && !a2.friendly && distance(a2, e.location) <= 3 + (e.areaBonus ?? skillAreaBonus(r)),
         ))
         if (g.rng.next(10) < 4) {
           g.buff(a, "Slow", e.damage * 1e3);
@@ -7711,7 +7875,7 @@ function completeMagic(g, r, target, e) {
         .map(r.map)
         .actors.filter(
           (a2) =>
-            a2.kind === "monster" && !a2.dead && !a2.friendly && distance(a2, e.location) <= 1,
+            a2.kind === "monster" && !a2.dead && !a2.friendly && distance(a2, e.location) <= 1 + (e.areaBonus ?? skillAreaBonus(r)),
         )) {
         const chance = g.rng.next(15),
           type =
@@ -7749,7 +7913,7 @@ function completeMagic(g, r, target, e) {
             a2.kind === "monster" &&
             !a2.dead &&
             !a2.friendly &&
-            distance(a2, e.location) <= 2 &&
+            distance(a2, e.location) <= 2 + (e.areaBonus ?? skillAreaBonus(r)) &&
             g.monsters.get(a2.definition).Level <= r.level + 3,
         ))
         g.buff(a, "LRParalysis", (level + 2) * 1e3);
@@ -7782,7 +7946,6 @@ function completeMagic(g, r, target, e) {
     if (skill) g.levelSkill(r, skill);
   }
 }
-
 
 function castMagic(g, r, data) {
   if (mountedItem(g, r)) throw new LocalizedError(message("core.magic.castMagic.5c12d1da76"));
@@ -7867,10 +8030,11 @@ function castMagic(g, r, data) {
       break;
     case "ElectricShock": {
       const enemy2 = requireEnemy();
-      action = () => {
-        const e = g.schedule("magic", 500, r, enemy2, 0, "None", spell);
-        e.level = level;
-      };
+      action = () =>
+        skillAffixEach(g, r, spell, enemy2, (enemy2) => {
+          const e = g.schedule("magic", 500, r, enemy2, 0, "None", spell);
+          e.level = level;
+        });
       break;
     }
     case "CounterAttack":
@@ -7952,7 +8116,9 @@ function castMagic(g, r, data) {
       if (
         spell === "TrapHexagon" &&
         !enemies2().some(
-          (a) => distance(a, center) <= 1 && g.monsters.get(a.definition).Level <= r.level + 2,
+          (a) =>
+            distance(a, center) <= 1 + skillAreaBonus(r) &&
+            g.monsters.get(a.definition).Level <= r.level + 2,
         )
       )
         throw new LocalizedError(message("core.magic.castMagic.ea367d54b7"));
@@ -7997,8 +8163,25 @@ function castMagic(g, r, data) {
         consume = reagent(0, 1);
       action = () => {
         consume();
-        const e = g.schedule("magic", 500 + distance(r, enemy2) * 50, r, enemy2, 0, "None", spell);
-        e.level = level;
+        return skillAffixEach(
+          g,
+          r,
+          spell,
+          enemy2,
+          (enemy2) => {
+            const e = g.schedule(
+              "magic",
+              500 + distance(r, enemy2) * 50,
+              r,
+              enemy2,
+              0,
+              "None",
+              spell,
+            );
+            e.level = level;
+          },
+          (a) => distance(r, a) <= 7,
+        );
       };
       break;
     }
@@ -8007,58 +8190,70 @@ function castMagic(g, r, data) {
     case "ThunderBolt":
     case "SoulFireBall": {
       const enemy2 = requireEnemy();
-      action = () => {
-        let damage = power(spell === "SoulFireBall" ? "SC" : "MC") *
-          (spell === "SoulFireBall" && level >= 4 ? 2 : 1);
-        if (spell === "ThunderBolt" && g.monsters.get(enemy2.definition)?.Undead)
-          damage = Math.trunc(damage * 1.5);
-        const e = g.schedule(
-          "hit",
-          spell === "ThunderBolt" ? 500 : distance(r, enemy2) * 50 + 500,
-          r,
-          enemy2,
-          damage,
-          "MAC",
-          spell,
-        );
-        e.location = { x: enemy2.x, y: enemy2.y };
-      };
+      action = () =>
+        skillAffixEach(g, r, spell, enemy2, (enemy2) => {
+          let damage =
+            power(spell === "SoulFireBall" ? "SC" : "MC") *
+            (spell === "SoulFireBall" && level >= 4 ? 2 : 1);
+          if (spell === "ThunderBolt" && g.monsters.get(enemy2.definition)?.Undead)
+            damage = Math.trunc(damage * 1.5);
+          const e = g.schedule(
+            "hit",
+            spell === "ThunderBolt" ? 500 : distance(r, enemy2) * 50 + 500,
+            r,
+            enemy2,
+            damage,
+            "MAC",
+            spell,
+          );
+          e.location = { x: enemy2.x, y: enemy2.y };
+        });
       break;
     }
     case "FlameDisruptor":
     case "FrostCrunch":
     case "Vampirism": {
       const enemy2 = requireEnemy();
-      action = () => {
-        let damage = power("MC");
-        if (spell === "FlameDisruptor" && !g.monsters.get(enemy2.definition)?.Undead)
-          damage = Math.trunc(damage * 1.5);
-        const e = g.schedule(
-          "hit",
-          spell === "FrostCrunch" ? 500 + distance(r, enemy2) * 50 : 500,
-          r,
-          enemy2,
-          damage,
-          "MAC",
-          spell,
-        );
-        e.level = level;
-        if (spell !== "Vampirism") e.location = { x: enemy2.x, y: enemy2.y };
-      };
+      action = () =>
+        skillAffixEach(g, r, spell, enemy2, (enemy2) => {
+          let damage = power("MC");
+          if (spell === "FlameDisruptor" && !g.monsters.get(enemy2.definition)?.Undead)
+            damage = Math.trunc(damage * 1.5);
+          const e = g.schedule(
+            "hit",
+            spell === "FrostCrunch" ? 500 + distance(r, enemy2) * 50 : 500,
+            r,
+            enemy2,
+            damage,
+            "MAC",
+            spell,
+          );
+          e.level = level;
+          if (spell !== "Vampirism") e.location = { x: enemy2.x, y: enemy2.y };
+        });
       break;
     }
     case "TurnUndead": {
       const enemy2 = requireEnemy(),
         def = g.monsters.get(enemy2.definition);
       if (!def.Undead) throw new LocalizedError(message("core.magic.castMagic.4c5437b4ae"));
-      action = () => {
-        if (
-          g.rng.next(2) + r.level - 1 <= def.Level ||
-          g.rng.next(100) >= ((level + 1) << 3) + r.level - def.Level + 15
-        )
-          enemy2.target = r.id;
-        else g.schedule("kill", 500, r, enemy2, 0, "None", spell);
-      };
+      action = () =>
+        skillAffixEach(
+          g,
+          r,
+          spell,
+          enemy2,
+          (enemy2) => {
+            const def = g.monsters.get(enemy2.definition);
+            if (
+              g.rng.next(2) + r.level - 1 <= def.Level ||
+              g.rng.next(100) >= ((level + 1) << 3) + r.level - def.Level + 15
+            )
+              enemy2.target = r.id;
+            else g.schedule("kill", 500, r, enemy2, 0, "None", spell);
+          },
+          (a) => !!g.monsters.get(a.definition)?.Undead,
+        );
       break;
     }
     case "Fury":
@@ -8068,7 +8263,7 @@ function castMagic(g, r, data) {
     case "EnergyRepulsor":
       action = () => {
         let result = false;
-        for (const enemy2 of enemies2().filter((a) => distance(a, r) <= 1)) {
+        for (const enemy2 of enemies2().filter((a) => distance(a, r) <= 1 + skillAreaBonus(r))) {
           const enemyLevel = g.monsters.get(enemy2.definition).Level;
           if (enemyLevel >= r.level || g.rng.next(20) >= 6 + level * 3 + r.level - enemyLevel)
             continue;
@@ -8088,28 +8283,30 @@ function castMagic(g, r, data) {
       break;
     case "Entrapment": {
       const enemy2 = requireEnemy();
-      action = () => {
-        const e = g.schedule("magic", 500, r, enemy2, 0, "None", spell);
-        e.level = level;
-      };
+      action = () =>
+        skillAffixEach(g, r, spell, enemy2, (enemy2) => {
+          const e = g.schedule("magic", 500, r, enemy2, 0, "None", spell);
+          e.level = level;
+        });
       break;
     }
     case "Revelation": {
       if (!target || target.dead || !["monster", "player"].includes(target.kind))
         throw new LocalizedError(message("core.magic.castMagic.3337a45d3e"));
       const recipient = target;
-      action = () => {
-        const e = g.schedule(
-          "magic",
-          500,
-          r,
-          recipient,
-          attackPower(r.stats, "SC", g.rng) + magicPower(d, level, g.rng),
-          "None",
-          spell,
-        );
-        e.level = level;
-      };
+      action = () =>
+        skillAffixEach(g, r, spell, recipient, (recipient) => {
+          const e = g.schedule(
+            "magic",
+            500,
+            r,
+            recipient,
+            attackPower(r.stats, "SC", g.rng) + magicPower(d, level, g.rng),
+            "None",
+            spell,
+          );
+          e.level = level;
+        });
       break;
     }
     case "PetEnhancer": {
@@ -8118,34 +8315,46 @@ function castMagic(g, r, data) {
       const pet = target,
         petLevel = g.monsters.get(pet.definition).Level;
       action = () =>
-        g.deferBuff(
+        skillAffixEach(
+          g,
           r,
-          pet,
           spell,
-          (attackPower(r.stats, "SC", g.rng) + magicPower(d, level, g.rng)) * 1e3,
-          0,
-          {
-            MinDC: 2 + petLevel * 2,
-            MaxDC: 2 + petLevel * 2,
-            MinAC: 4 + petLevel,
-            MaxAC: 4 + petLevel,
+          pet,
+          (pet) => {
+            const petLevel = g.monsters.get(pet.definition).Level;
+            return g.deferBuff(
+              r,
+              pet,
+              spell,
+              (attackPower(r.stats, "SC", g.rng) + magicPower(d, level, g.rng)) * 1e3,
+              0,
+              {
+                MinDC: 2 + petLevel * 2,
+                MaxDC: 2 + petLevel * 2,
+                MinAC: 4 + petLevel,
+                MaxAC: 4 + petLevel,
+              },
+            );
           },
+          (a) => a.kind === "monster" && a.friendly,
         );
       break;
     }
     case "UltimateEnhancer": {
-      const ally = target && !target.dead && ((target.friendly || sameParty(g, r, target)) || target.id === r.id) ? target : r,
+      const ally = target && !target.dead && (target.friendly || sameParty(g, r, target) || target.id === r.id) ? target : r,
         consume = reagent(0, 1);
       action = () => {
         consume();
-        const key =
-          ally.kind !== "player" || ally.job === "Warrior"
-            ? "MaxDC"
-            : ally.job === "Wizard"
-              ? "MaxMC"
-              : "MaxSC";
-        g.buff(ally, spell, (attackPower(r.stats, "SC", g.rng) * 4 + (level + 1) * 50) * 1e3, 0, {
-          [key]: (r.stats.MaxSC || 0) >= 5 ? Math.min(8, Math.trunc(r.stats.MaxSC / 5)) : 1,
+        return skillAffixEach(g, r, spell, ally, (ally) => {
+          const key =
+            ally.kind !== "player" || ally.job === "Warrior"
+              ? "MaxDC"
+              : ally.job === "Wizard"
+                ? "MaxMC"
+                : "MaxSC";
+          g.buff(ally, spell, (attackPower(r.stats, "SC", g.rng) * 4 + (level + 1) * 50) * 1e3, 0, {
+            [key]: (r.stats.MaxSC || 0) >= 5 ? Math.min(8, Math.trunc(r.stats.MaxSC / 5)) : 1,
+          });
         });
       };
       break;
@@ -8168,30 +8377,48 @@ function castMagic(g, r, data) {
         if (g.rng.next(100) <= 1 + (r.stats.Luck || 0)) raw *= 2;
         const damage = magicDamage(d, level, raw, g.rng),
           dir2 = dirs.indexOf(data.Direction) >= 0 ? dirs.indexOf(data.Direction) : r.dir;
+        const struck = new Set(),
+          bonus = skillAreaBonus(r);
         for (const offset of [-1, 0, 1]) {
           const side = vectors[(dir2 + offset + 8) % 8],
             forward = vectors[dir2];
-          for (let j = 0; j < 3; j++)
-            for (const enemy2 of enemies2().filter(
-              (a) =>
-                a.x === r.x + side[0] + forward[0] * j && a.y === r.y + side[1] + forward[1] * j,
-            ))
+          for (let j = 0; j < 3 + bonus; j++)
+            for (const enemy2 of enemies2().filter((a) =>
+              bonus
+                ? !struck.has(a.id) &&
+                  skillTileDistance(a, {
+                    x: r.x + side[0] + forward[0] * j,
+                    y: r.y + side[1] + forward[1] * j,
+                  }) <= bonus &&
+                  (a.x - r.x) * forward[0] + (a.y - r.y) * forward[1] > 0
+                : a.x === r.x + side[0] + forward[0] * j && a.y === r.y + side[1] + forward[1] * j,
+            )) {
+              struck.add(enemy2.id);
               g.damage(r, enemy2, j <= 1 ? damage : Math.trunc(damage * 0.6), "MAC", spell);
+            }
         }
       };
       break;
     case "Healing": {
-      const ally = target && !target.dead && (target.id === r.id || (target.friendly || sameParty(g, r, target))) ? target : r;
+      const ally = target && !target.dead && (target.id === r.id || target.friendly || sameParty(g, r, target)) ? target : r;
       target = ally;
       action = () =>
-        g.schedule(
-          "heal",
-          500,
+        skillAffixEach(
+          g,
           r,
-          ally,
-          magicDamage(d, level, attackPower(r.stats, "SC", g.rng) * 2, g.rng) + r.level,
-          "None",
           spell,
+          ally,
+          (ally) =>
+            g.schedule(
+              "heal",
+              500,
+              r,
+              ally,
+              magicDamage(d, level, attackPower(r.stats, "SC", g.rng) * 2, g.rng) + r.level,
+              "None",
+              spell,
+            ),
+          (a) => a.hp < a.maxHP,
         );
       break;
     }
@@ -8226,11 +8453,12 @@ function castMagic(g, r, data) {
         });
       break;
     case "Purification": {
-      const ally = target && (target.id === r.id || (target.friendly || sameParty(g, r, target))) ? target : r;
-      action = () => {
-        const e = g.schedule("magic", 500, r, ally, 0, "None", spell);
-        e.level = level;
-      };
+      const ally = target && (target.id === r.id || target.friendly || sameParty(g, r, target)) ? target : r;
+      action = () =>
+        skillAffixEach(g, r, spell, ally, (ally) => {
+          const e = g.schedule("magic", 500, r, ally, 0, "None", spell);
+          e.level = level;
+        });
       break;
     }
     case "Hiding": {
@@ -8242,7 +8470,9 @@ function castMagic(g, r, data) {
       break;
     }
     case "Poisoning": {
-      const targets = enemies2().filter((a) => targetableMonster(a) && distance(r, a) <= (d.Range || 7)),
+      const targets = enemies2().filter(
+          (a) => targetableMonster(a) && distance(r, a) <= (d.Range || 7) + skillAreaBonus(r),
+        ),
         poison = [...r.equipment, ...r.inventory].find(
           (i) =>
             i &&
@@ -8253,17 +8483,18 @@ function castMagic(g, r, data) {
       const shape = poison ? g.defs.get(poison.id).Shape : 1;
       action = () => {
         const n = power("SC");
-        for (const enemy2 of targets) g.deferBuff(
-          r,
-          enemy2,
-          shape === 1 ? "Green" : "Red",
-          (n * 2 + (level + 1) * 7) * 2e3,
-          Math.trunc(n / 15) + level + 1 + g.rng.next(r.stats.PoisonAttack || 0),
-          {},
-          500,
-          2e3,
-          spell,
-        );
+        for (const enemy2 of targets)
+          g.deferBuff(
+            r,
+            enemy2,
+            shape === 1 ? "Green" : "Red",
+            (n * 2 + (level + 1) * 7) * 2e3,
+            Math.trunc(n / 15) + level + 1 + g.rng.next(r.stats.PoisonAttack || 0),
+            {},
+            500,
+            2e3,
+            spell,
+          );
       };
       break;
     }
@@ -8305,7 +8536,7 @@ function castMagic(g, r, data) {
       const center = target ?? loc;
       action = () => {
         const damage = power("MC");
-        for (const a of enemies2().filter((a2) => distance(a2, center) <= 1))
+        for (const a of enemies2().filter((a2) => distance(a2, center) <= 1 + skillAreaBonus(r)))
           g.schedule("hit", 500, r, a, damage, "MAC", spell);
       };
       break;
@@ -8321,8 +8552,9 @@ function castMagic(g, r, data) {
         for (const a of enemies2()) {
           const delta = (direction(r, a) - dd + 8) % 8;
           if (
-            distance(r, a) <= range &&
-            (delta === 0 || (spell === "HellFire" && level === 3 && [1, 7].includes(delta)))
+            (distance(r, a) <= range &&
+              (delta === 0 || (spell === "HellFire" && level === 3 && [1, 7].includes(delta)))) ||
+            (skillAreaBonus(r) > 0 && skillLineContains(r, a, vectors[dd < 0 ? r.dir : dd], range))
           )
             g.schedule("hit", 500, r, a, damage, "MAC", spell);
         }
@@ -8333,7 +8565,7 @@ function castMagic(g, r, data) {
     case "FlameField": {
       action = () => {
         const damage = power("MC");
-        for (const a of enemies2().filter((a2) => distance(a2, r) <= 2))
+        for (const a of enemies2().filter((a2) => distance(a2, r) <= 2 + skillAreaBonus(r)))
           g.schedule(
             "hit",
             500,
@@ -8356,7 +8588,7 @@ function castMagic(g, r, data) {
         consume();
         const duration = attackPower(r.stats, "SC", g.rng) * 4 + (level + 1) * 50;
         for (const ally of partyAllies(g, r).filter(
-          (a) => distance(a, center) <= 3,
+          (a) => distance(a, center) <= 3 + skillAreaBonus(r),
         )) {
           const lev = ally.kind === "player" ? ally.level : g.monsters.get(ally.definition).Level;
           g.deferBuff(
@@ -8379,7 +8611,7 @@ function castMagic(g, r, data) {
       action = () => {
         const value = power("SC");
         for (const ally of partyAllies(g, r).filter(
-          (a) => distance(a, center) <= 1,
+          (a) => distance(a, center) <= 1 + skillAreaBonus(r),
         ))
           g.schedule("heal", 500, r, ally, value, "None", spell);
       };
@@ -8391,7 +8623,7 @@ function castMagic(g, r, data) {
       action = () => {
         const duration = Math.trunc(attackPower(r.stats, "SC", g.rng) / 2) + (level + 1) * 2;
         for (const ally of partyAllies(g, r).filter(
-          (a) => distance(a, center) <= 1,
+          (a) => distance(a, center) <= 1 + skillAreaBonus(r),
         ))
           g.deferBuff(r, ally, "Hiding", duration * 1e3, 0, {}, distance(r, center) * 50 + 500);
       };
@@ -8429,7 +8661,8 @@ function castMagic(g, r, data) {
   const firstEvent = g.nextOrder;
   action();
   if (settlementTraining.has(spell))
-    for (const e of g.events.filter((e2) => e2.order >= firstEvent)) e.trainSpell = spell;
+    for (const e of g.events.filter((e2) => e2.order >= firstEvent && !e2.affixRepeat))
+      e.trainSpell = spell;
   r.mp -= cost;
   r.actionAt = g.time + 600;
   r.attackAt = g.time + 600;
@@ -8458,6 +8691,8 @@ function castMagic(g, r, data) {
     Direction: dirs[r.dir],
     Target: target ?? loc,
     TargetID: target?.id || 0,
+    AreaBonus: skillAreaBonus(r),
+    AreaBaseRadius: skillAreaVisualBase(g, r, spell),
   });
 }
 
@@ -8729,13 +8964,17 @@ function attackDream(g, r, target, spell, aim) {
     if (spell === "BlazingSword")
       for (const a of all) {
         const dist = distance(r, a);
-        if (a !== target && direction(r, a) === r.dir && dist >= 2 && dist <= 5)
+        if (a !== target && skillLineContains(r, a, vectors[r.dir], 5, 2, true))
           send(a, Math.trunc(Math.fround(damage * Math.fround(1 - (dist - 1) * 0.1))));
       }
   } else if (chosen && ["HalfMoon", "WhirlwindSlash"].includes(spell)) {
     for (const a of all) {
       const delta = (direction(r, a) - r.dir + 8) % 8;
-      if (distance(r, a) !== 1 || (spell === "HalfMoon" && ![7, 0, 1, 2, 3].includes(delta)))
+      if (
+        distance(r, a) < 1 ||
+        distance(r, a) > 1 + skillAreaBonus(r) ||
+        (spell === "HalfMoon" && ![7, 0, 1, 2, 3].includes(delta))
+      )
         continue;
       const e = send(
         a,
@@ -8777,7 +9016,7 @@ function attackDream(g, r, target, spell, aim) {
     );
     for (const a of all) {
       const dist = distance(r, a);
-      if (direction(r, a) === r.dir && dist >= 1 && dist <= 3)
+      if (skillLineContains(r, a, vectors[r.dir], 3, 1, true))
         send(
           a,
           Math.trunc(Math.fround(damage * Math.fround(1 - (dist - 1) * 0.1))),
@@ -8796,7 +9035,7 @@ function attackDream(g, r, target, spell, aim) {
         r.mp -= cost;
         const [dx, dy] = vectors[r.dir];
         for (const a of all)
-          if (a.x === r.x + dx * 2 && a.y === r.y + dy * 2)
+          if (a !== target && skillLineContains(r, a, [dx, dy], 2, 2))
             send(
               a,
               Math.trunc(Math.fround(raw * Math.fround(dreamCoefficient(chosen.d, chosen.level)))),
@@ -8807,7 +9046,12 @@ function attackDream(g, r, target, spell, aim) {
     }
   }
   r.attackModes.slaying = false;
-  g.emit("ObjectAttack", { ObjectID: r.id, Direction: dirs[r.dir], Spell: shown });
+  g.emit("ObjectAttack", {
+    ObjectID: r.id,
+    Direction: dirs[r.dir],
+    Spell: shown,
+    AreaBonus: skillAreaBonus(r),
+  });
   return true;
 }
 function moonSpiritAttackPower(g, source, raw) {
@@ -8876,9 +9120,12 @@ function dreamOutgoing(g, source, target, raw, spell) {
   if (source.kind !== "player") return raw;
   const kind = source.job === "Wizard" ? "MC" : source.job === "Taoist" ? "SC" : "DC";
   raw *= 1 + (source.stats["Native" + kind + "DamagePercent"] || 0) / 100;
-  const state2 = { FlamingSword: 22, IceStorm: 23, BlazingSword: 25, FlameDisruptor: 26 }[
-    spell || ""
-  ];
+  const state2 = {
+    FlamingSword: 22,
+    IceStorm: 23,
+    BlazingSword: 25,
+    FlameDisruptor: 26,
+  }[spell || ""];
   if (state2) raw *= 1 + (source.stats["NativeState:" + state2] || 0) / 10;
   const d = g.rules.skills.find((d2) => d2.Spell === spell);
   if (d?.DreamSkill) {
@@ -9642,7 +9889,8 @@ function createField(g, r, e) {
     center = e.location;
   const fire = spell === "FireWall",
     large = spell === "Blizzard" || spell === "MeteorStrike" || spell === "DragonFlame",
-    radius = large ? 2 : 1;
+    bonus = e.areaBonus ?? skillAreaBonus(r),
+    radius = (large ? 2 : 1) + bonus;
   const duration =
     e.durationMs ??
     (native && fire
@@ -9677,7 +9925,8 @@ function createField(g, r, e) {
   let show = true;
   for (let y = center.y - radius; y <= center.y + radius; y++)
     for (let x = center.x - radius; x <= center.x + radius; x++) {
-      if (fire && Math.abs(x - center.x) + Math.abs(y - center.y) > 1) continue;
+      if (fire && Math.max(0, Math.abs(x - center.x) - bonus) +
+          Math.max(0, Math.abs(y - center.y) - bonus) > 1) continue;
       if (x < 0 || y < 0 || x >= geom.width || y >= geom.height || geom.solid[y * geom.width + x])
         continue;
       const existing = g
@@ -9715,6 +9964,8 @@ function createField(g, r, e) {
           bonus: e.effect?.value || 0,
           centerX: center.x,
           centerY: center.y,
+          areaBonus: bonus,
+          areaBaseRadius: large ? 2 : 1,
         },
         buffs: [],
         show: fire || show,
@@ -14057,6 +14308,7 @@ var Game7 = class {
       const dx = dxConfig(this.rules);
       if (dx) capPowers(dx, r.stats);
     }
+    capSkillAffixes(r);
     r.maxHP = Math.max(1, r.stats.HP || 1);
     r.maxMP = Math.max(0, r.stats.MP || 0);
     r.hp = Math.min(r.hp, r.maxHP);
@@ -14395,6 +14647,7 @@ var Game7 = class {
       kind,
       at: this.time + delay,
       order: this.nextOrder++,
+      areaBonus: skillAreaBonus(source),
       source: source.id,
       target: target.id,
       map: source.map,
@@ -15300,6 +15553,7 @@ var Game7 = class {
       ObjectID: r.id,
       Direction: dirs[r.dir],
       Spell: spell,
+      AreaBonus: skillAreaBonus(r),
     });
     let damage = nativeAbility(this, r, "DC"),
       defence = "ACAgility";
@@ -15345,8 +15599,8 @@ var Game7 = class {
           delta = (front - r.dir + 8) % 8;
         if (
           spell === "Thrusting"
-            ? front === r.dir && distance(r, a) === 2
-            : distance(r, a) === 1 && (spell === "CrossHalfMoon" || delta <= 2 || delta >= 6)
+            ? skillLineContains(r, a, vectors[r.dir], 2, 2)
+            : distance(r, a) >= 1 && distance(r, a) <= 1 + skillAreaBonus(r) && (spell === "CrossHalfMoon" || delta <= 2 || delta >= 6)
         )
           this.schedule("hit", 300, r, a, damage, "AC", spell);
       }
@@ -15383,7 +15637,7 @@ var Game7 = class {
         if (
           e.location &&
           distance(b, e.location) >
-            (["IceFlame", "IceStorm", "FireBang"].includes(e.spell || "") ? 1 : 2)
+            (["IceFlame", "IceStorm", "FireBang"].includes(e.spell || "") ? 1 + (e.areaBonus || 0) : 2)
         )
           continue;
         const dealt = this.damage(a, b, e.damage, e.defence, e.spell);
@@ -17971,9 +18225,10 @@ function autoBattleDamageCandidates(
     );
     if (spell === "PoisonCloud" && native)
       power = Math.trunc(power / ([1, 2, 1.5, 1.2][sk.level] ?? 1));
+    const areaBonus = Math.min(5, Math.max(0, Math.trunc(r.stats.AffixAreaBonus || 0)));
     const areaRadius =
       spell === "DragonFlame"
-        ? 2
+        ? 2 + areaBonus
         : [
               "FireBang",
               "IceStorm",
@@ -17982,7 +18237,7 @@ function autoBattleDamageCandidates(
               "FireWall",
               "PoisonCloud",
             ].includes(spell)
-          ? 1
+          ? 1 + areaBonus
           : 0;
     const centers = new Map(enemies.map((a) => [`${a.x},${a.y}`, a]));
     // Empty tiles can be better AoE centers than any monster's own tile.
@@ -18016,11 +18271,11 @@ function autoBattleDamageCandidates(
       let hits = [[center, 1]];
       if (["FireBang", "IceStorm", "IceFlame", "MeteorStrike"].includes(spell))
         hits = enemies
-          .filter((a) => autoBattleDistance(a, center) <= 1)
+          .filter((a) => autoBattleDistance(a, center) <= 1 + areaBonus)
           .map((a) => [a, spell === "MeteorStrike" ? 3 : 1]);
       if (spell === "ThunderStorm")
         hits = enemies
-          .filter((a) => autoBattleDistance(a, r) <= 2)
+          .filter((a) => autoBattleDistance(a, r) <= 2 + areaBonus)
           .map((a) => [a, autoBattleDistance(a, r) > 1 ? 0.5 : 1]);
       if (spell === "ChainThunder") {
         hits = [[center, 1]];
@@ -18056,9 +18311,9 @@ function autoBattleDamageCandidates(
         hits = enemies
           .filter((a) =>
             spell === "FireWall"
-              ? Math.abs(a.x - center.x) + Math.abs(a.y - center.y) <= 1
+              ? Math.max(0, Math.abs(a.x - center.x) - areaBonus) + Math.max(0, Math.abs(a.y - center.y) - areaBonus) <= 1
               : autoBattleDistance(a, center) <=
-                (spell === "DragonFlame" ? 2 : 1),
+                (spell === "DragonFlame" ? 2 : 1) + areaBonus,
           )
           .filter(
             (a) =>
@@ -18634,6 +18889,7 @@ function autoBattleSupportCandidate(
   value,
   priority,
 ) {
+  radius += Math.min(5, Math.max(0, Math.trunc(r.stats.AffixAreaBonus || 0)));
   const geometry = g.geometry.get(r.map),
     centers = new Map();
   for (const target of targets)

@@ -1980,15 +1980,20 @@ function draw(pack, index, x, y, offset = false, context = ctx) {
   );
   return f;
 }
-function drawEffect(...args) {
+function drawEffect(pack, index, x, y, offset = false, scale = 1) {
   // Crystal Effect.Draw / DXManager.SetBlend: SourceAlpha + One.
   // Black in the original light sprites contributes no light to the scene.
-  const previous = ctx.globalCompositeOperation;
+  ctx.save();
   ctx.globalCompositeOperation = "lighter";
+  if (scale !== 1) {
+    ctx.translate(x + 24, y + 16);
+    ctx.scale(scale, scale);
+    ctx.translate(-x - 24, -y - 16);
+  }
   try {
-    return draw(...args);
+    return draw(pack, index, x, y, offset);
   } finally {
-    ctx.globalCompositeOperation = previous;
+    ctx.restore();
   }
 }
 function mapPack(bank) {
@@ -2277,6 +2282,13 @@ function packet(p, now) {
   globalThis.darkforgedTelemetry?.packet(p);
   const d = p.data;
   let action = null;
+  if (p.type === "SkillRepeat") {
+    const caster = d.ObjectID === state.me?.id ? state.me : state.actors.find((a) => a.id === d.ObjectID);
+    if (caster) {
+      preloadSpell(d.Spell);
+      effects?.trigger(d.Spell, caster, d.Target, now);
+    }
+  }
   if (p.type === "HydraShot") {
     hydraArt.shot(d.ObjectID, d.Head, now);
     preloadSpell("FireBall");
@@ -2305,7 +2317,7 @@ function packet(p, now) {
     const caster =
       d.ObjectID === state.me?.id ? state.me : state.actors.find((a) => a.id === d.ObjectID);
     if (caster && d.Spell && d.Spell !== "None")
-      effects?.trigger(d.Spell, { ...caster, dir: dirNames.indexOf(d.Direction) }, caster, now);
+      effects?.trigger(d.Spell, { ...caster, dir: dirNames.indexOf(d.Direction), areaBonus: d.AreaBonus || 0 }, caster, now);
     if (d.ObjectID === state.me?.id) {
       metrics.attackAnimations++;
     }
@@ -2365,7 +2377,7 @@ function packet(p, now) {
         d.ObjectID === state.me?.id ? state.me : state.actors.find((a) => a.id === d.ObjectID);
       if (caster && d.Spell && d.Spell !== "ChainThunder" && d.Spell !== "Hydra") {
         preloadSpell(d.Spell);
-        effects?.trigger(d.Spell, caster, d.Target || caster, now);
+        effects?.trigger(d.Spell, { ...caster, areaBonus: d.AreaBonus || 0, areaBaseRadius: d.AreaBaseRadius }, d.Target || caster, now);
       }
     }
     metrics.spells.push({ spell: d.Spell, cast: d.Cast, at: now });

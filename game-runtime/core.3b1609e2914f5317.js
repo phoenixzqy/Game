@@ -406,6 +406,115 @@ function En(e, t, a, i) {
       (e.added[u] = s(n[l + "MaxStat"] - 1, n[l + "StatChance"]) + 1);
 }
 
+// Shared by the three combat runtimes. Values aggregate through normal equipment stats.
+function skillAffixAmount(r, key) {
+  return Math.min(5, Math.max(0, Math.trunc(r.stats?.[key] || 0)));
+}
+function skillAreaBonus(r) {
+  return skillAffixAmount(r, "AffixAreaBonus");
+}
+function capSkillAffixes(r) {
+  for (const key of ["AffixExtraTargets", "AffixAreaBonus"])
+    if (r.stats[key] !== undefined) r.stats[key] = skillAffixAmount(r, key);
+}
+function skillAreaVisualBase(g, r, spell) {
+  const skill = g.skill(r, spell);
+  if (spell === "BlessedArmour") return skill?.d.DreamSkill ? 1 : 3;
+  if (spell === "LionRoar")
+    return skill?.d.DreamSkill ? Math.min(4, skill.level + 1) : 2;
+  if (spell === "Poisoning") return skill?.d.Range || 7;
+  if (spell === "FlashSlash") return (skill?.level || 1) + 1;
+}
+function skillTileDistance(a, b) {
+  return Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y));
+}
+function skillAffixTargets(g, r, spell, primary, eligible) {
+  const targets = [primary],
+    count = skillAffixAmount(r, "AffixExtraTargets");
+  if (!count) return targets;
+  const friendly = sameParty(g, r, primary) ||
+      ["Healing", "Purification", "PetEnhancer", "UltimateEnhancer"].includes(spell) ||
+      (spell === "Revelation" && !!primary.friendly),
+    range = g.skill(r, spell)?.d.Range || 0;
+  const pool = (friendly ? partyAllies(g, r) : g.map(r.map).actors).filter(
+    (a) =>
+      a.id !== primary.id &&
+      !a.dead &&
+      a.map === r.map &&
+      skillTileDistance(r, a) <= range &&
+      (friendly ||
+        (a.kind === "monster" && !a.friendly && !sameParty(g, r, a) && targetableMonster(a))) &&
+      canReachDreamSpell(g, r, spell, a) &&
+      (!eligible || eligible(a)),
+  );
+  while (pool.length && targets.length <= count) {
+    const [a] = pool.splice(g.rng.next(pool.length), 1);
+    targets.push(a);
+    g.emit("SkillRepeat", {
+      ObjectID: r.id,
+      Spell: spell,
+      Target: { x: a.x, y: a.y },
+      TargetID: a.id,
+    });
+  }
+  return targets;
+}
+function skillAffixEach(g, r, spell, primary, apply, eligible) {
+  for (const a of skillAffixTargets(g, r, spell, primary, eligible)) {
+    const first = g.nextOrder;
+    apply(a);
+    if (a !== primary)
+      for (const event of g.events)
+        if (event.order >= first) event.affixRepeat = true;
+  }
+}
+// Dilate the forward line in tile space, without reaching behind the caster.
+function skillLineContains(r, a, vector, length, minimum = 1, angled = false) {
+  const bonus = skillAreaBonus(r),
+    [dx, dy] = vector;
+  if (angled) {
+    const facing = direction(r, { x: r.x + dx, y: r.y + dy });
+    if (!bonus)
+      return (
+        skillTileDistance(r, a) >= minimum &&
+        skillTileDistance(r, a) <= length &&
+        direction(r, a) === facing
+      );
+    if (
+      (a.x - r.x) * dx + (a.y - r.y) * dy <= 0 ||
+      skillTileDistance(r, a) > length + bonus
+    )
+      return false;
+    for (let y = r.y - length; y <= r.y + length; y++)
+      for (let x = r.x - length; x <= r.x + length; x++) {
+        const cell = { x, y };
+        if (
+          skillTileDistance(r, cell) >= minimum &&
+          direction(r, cell) === facing &&
+          skillTileDistance(a, cell) <= bonus
+        )
+          return true;
+      }
+    return false;
+  }
+  if (!bonus)
+    return Array.from(
+      { length: length - minimum + 1 },
+      (_, i) => i + minimum,
+    ).some((step) => a.x === r.x + dx * step && a.y === r.y + dy * step);
+  if (
+    (a.x - r.x) * dx + (a.y - r.y) * dy <= 0 ||
+    skillTileDistance(r, a) > length + bonus
+  )
+    return false;
+  for (let step = minimum; step <= length + bonus; step++)
+    if (
+      skillTileDistance(a, { x: r.x + dx * step, y: r.y + dy * step }) <= bonus
+    )
+      return true;
+  return false;
+}
+
 
 function Aa(e, t) {
   if (!t.adaptations.dreamRuntime || e.Type !== "Book") return !0;
@@ -6961,7 +7070,6 @@ function Es(e, t, a, i, n) {
   }
 }
 
-
 function Fs(e, t, a, i, n) {
   if (t.dead || e.safe(a) || !n) return;
   const s = $(e, t)
@@ -7104,12 +7212,7 @@ function Qs(e, t, a, i) {
     u = r ? 1 : s >= 3 ? 2 : 1;
   const h = pets(e, t).filter((f) => f.definition === c.Index),
     p = r ? spiritGrowth(e, t) : null,
-    g = r
-      ? p.progress.level
-      : Math.min(
-          7,
-          s + Math.max(0, i - n) + (o === 116 ? 3 : 0),
-        ),
+    g = r ? p.progress.level : Math.min(7, s + Math.max(0, i - n) + (o === 116 ? 3 : 0)),
     y = summonPetCap(i, t.stats["PetLevel:" + a.Spell] || 0, a);
   for (const f of h)
     ((f.special.petLevel = Math.max(g, Number(f.special.petLevel || 0))),
@@ -7147,297 +7250,303 @@ function Qs(e, t, a, i) {
       }));
   }
 }
-function zs(e, t, a, i) {
-  const n = e.skill(t, a.Spell),
-    s = n.level,
-    o = a.DreamSkill,
-    r = a.Spell;
-  if (o.passive) {
-    e.say(message("core.dream-magic.castDream.2c29d4452a"));
+function zs(g, r, d, data) {
+  const skill = g.skill(r, d.Spell),
+    l = skill.level,
+    n = d.DreamSkill,
+    spell = d.Spell;
+  if (n.passive) {
+    g.say(message("core.dream-magic.castDream.2c29d4452a"));
     return;
   }
-  if ($s.has(r)) {
-    ii(e, t, a, s, !0);
+  if ($s.has(spell)) {
+    ii(g, r, d, l, true);
     return;
   }
-  if (e.time < Math.max(t.spellAt, t.actionAt, n.s.CastTime)) return;
-  const c = le(a, s, t.stats);
-  if (t.mp < c) throw new b(message("core.dream-magic.castDream.26f1ab23c0"));
-  let l = r === "Poisoning" ? t : e.actor(Number(i.TargetID));
-  const u = {
-    x: Number(i.Location?.X ?? t.x),
-    y: Number(i.Location?.Y ?? t.y),
+  if (g.time < Math.max(r.spellAt, r.actionAt, skill.s.CastTime)) return;
+  const cost = le(d, l, r.stats);
+  if (r.mp < cost) throw new b(message("core.dream-magic.castDream.26f1ab23c0"));
+  let target = spell === "Poisoning" ? r : g.actor(Number(data.TargetID));
+  const loc = {
+    x: Number(data.Location?.X ?? r.x),
+    y: Number(data.Location?.Y ?? r.y),
   };
-  if (!Number.isFinite(u.x) || !Number.isFinite(u.y))
+  if (!Number.isFinite(loc.x) || !Number.isFinite(loc.y))
     throw new b(message("core.dream-magic.castDream.a817ce95ed"));
-  const h = l ?? u;
-  if (l?.map !== void 0 && l.map !== t.map)
+  const center = target ?? loc;
+  if (target?.map !== void 0 && target.map !== r.map)
     throw new b(message("core.dream-magic.castDream.0640ca6a3a"));
-  if (P(t, h) > a.Range) throw new b(message("core.dream-magic.castDream.8ec455055d"));
-  const p = () => {
-      if (!l || l.dead || l.friendly || l.kind !== "monster" || !targetableMonster(l))
-        throw new b(message("core.dream-magic.castDream.ac7b618ae7"));
-      return l;
-    },
-    g = (m = "MC") => magicDamage(a, s, L(e, t, m), e.rng),
-    y = (m, M, k = 500, w = "MAC") => {
-      const D = e.schedule("hit", k, t, m, M, w, r);
-      return (
-        (D.level = s),
-        ["MeteorStrike", "IceFlame", "FireBang", "IceStorm"].includes(r) &&
-          (D.location = {
-            x: h.x,
-            y: h.y,
-          }),
-        D
-      );
-    },
-    f = (m, M, k, w = 500, D = "MAC") => {
-      for (const E of enemies(e, t).filter((W) => P(W, m) <= M)) y(E, k, w, D);
-    };
-  let v;
-  switch (r) {
+  if (P(r, center) > d.Range) throw new b(message("core.dream-magic.castDream.8ec455055d"));
+  const enemy2 = () => {
+    if (
+      !target ||
+      target.dead ||
+      target.friendly ||
+      target.kind !== "monster" ||
+      !targetableMonster(target)
+    )
+      throw new b(message("core.dream-magic.castDream.ac7b618ae7"));
+    return target;
+  };
+  const power = (kind = "MC") => magicDamage(d, l, L(g, r, kind), g.rng);
+  const hit = (a, value, delay = 500, defence = "MAC") => {
+    const e = g.schedule("hit", delay, r, a, value, defence, spell);
+    e.level = l;
+    if (["MeteorStrike", "IceFlame", "FireBang", "IceStorm"].includes(spell))
+      e.location = { x: center.x, y: center.y };
+    return e;
+  };
+  const area = (at, radius, value, delay = 500, defence = "MAC") => {
+    for (const a of enemies(g, r).filter((a2) => P(a2, at) <= radius + skillAreaBonus(r)))
+      hit(a, value, delay, defence);
+  };
+  let action;
+  switch (spell) {
     case "FireBall":
     case "GreatFireBall":
     case "ThunderBolt":
     case "SoulFireBall":
     case "FlameDisruptor":
     case "FrostCrunch": {
-      const m = p();
-      if (!canReachDreamSpell(e, t, r, m)) throw new b(message("skill.projectileObstructed"));
-      v = () => y(m, g(r === "SoulFireBall" ? "SC" : "MC") *
-        (r === "SoulFireBall" && n.s.Level >= 4 ? 2 : 1));
+      const a = enemy2();
+      if (!canReachDreamSpell(g, r, spell, a)) throw new b(message("skill.projectileObstructed"));
+      action = () => {
+        for (const recipient of skillAffixTargets(g, r, spell, a))
+          hit(
+            recipient,
+            power(spell === "SoulFireBall" ? "SC" : "MC") *
+              (spell === "SoulFireBall" && skill.s.Level >= 4 ? 2 : 1),
+          );
+      };
       break;
     }
     case "FireBang":
     case "IceStorm":
     case "IceFlame":
-      v = () => f(h, 1, g());
+      action = () => area(center, 1, power());
       break;
     case "ChainThunder": {
-      const m = p();
-      v = () => {
-        const M = [m];
-        for (; M.length < Math.max(2, s + 1); ) {
-          const k = M[M.length - 1],
-            w = enemies(e, t)
-              .filter((D) => !M.includes(D) && P(D, k) <= Math.min(4, n.s.Level + 1))
-              .sort((D, E) => P(D, k) - P(E, k) || D.id - E.id)[0];
-          if (!w) break;
-          M.push(w);
+      const a = enemy2();
+      action = () => {
+        const targets = [a];
+        while (targets.length < Math.max(2, l + 1)) {
+          const previous = targets[targets.length - 1],
+            next = enemies(g, r)
+              .filter(
+                (b) => !targets.includes(b) && P(b, previous) <= Math.min(4, skill.s.Level + 1),
+              )
+              .sort((b, c) => P(b, previous) - P(c, previous) || b.id - c.id)[0];
+          if (!next) break;
+          targets.push(next);
         }
-        for (const [k, w] of M.entries())
-          y(w, Math.trunc(g() * Math.max(0.25, 0.8 ** k)), 900 + k * 300);
-        e.emit("SpellChain", {
-          Spell: r,
-          Segments: M.map((k, w) => ({
+        for (const [i, b] of targets.entries())
+          hit(b, Math.trunc(power() * Math.max(0.25, 0.8 ** i)), 900 + i * 300);
+        g.emit("SpellChain", {
+          Spell: spell,
+          Segments: targets.map((b, i) => ({
             From: {
-              x: (w ? M[w - 1] : t).x,
-              y: (w ? M[w - 1] : t).y,
+              x: (i ? targets[i - 1] : r).x,
+              y: (i ? targets[i - 1] : r).y,
             },
-            To: {
-              x: k.x,
-              y: k.y,
-            },
-            Delay: w * 300,
+            To: { x: b.x, y: b.y },
+            Delay: i * 300,
           })),
         });
       };
       break;
     }
     case "ThunderStorm":
-      v = () => {
-        for (const m of enemies(e, t).filter((M) => P(M, t) <= 2))
-          y(m, Math.floor(g() / (P(m, t) > 1 ? 2 : 1)));
+      action = () => {
+        for (const a of enemies(g, r).filter((a2) => P(a2, r) <= 2 + skillAreaBonus(r)))
+          hit(a, Math.floor(power() / (P(a, r) > 1 ? 2 : 1)));
       };
       break;
     case "MeteorStrike":
-      v = () => {
-        for (const m of enemies(e, t).filter((M) => P(M, h) <= 1))
-          for (let M = 0; M < 3; M++) {
-            const k = y(m, g(), 2500 + M * 700);
-            delete k.location;
+      action = () => {
+        for (const a of enemies(g, r).filter((a2) => P(a2, center) <= 1 + skillAreaBonus(r)))
+          for (let i = 0; i < 3; i++) {
+            const e = hit(a, power(), 2500 + i * 700);
+            delete e.location;
           }
       };
       break;
     case "FireWall":
     case "PoisonCloud":
     case "DragonFlame":
-      v = () => {
-        const m = r === "PoisonCloud",
-          M = r === "FireWall",
-          k = M
-            ? Math.min(
-                (L(e, t, "MC") + 3 * s) * 500,
-                [0, 8e3, 12e3, 15e3, 18e3, 21e3, 24e3][s] ?? 25e3,
-              )
-            : m
-              ? 3e3 + L(e, t, "SC") * 100
-              : 3e3,
-          w = e.schedule("magic", M ? 0 : m ? 800 : 300, t, t, 0, "None", r);
-        ((w.durationMs = k),
-          (w.level = s),
-          (w.location = {
-            x: h.x,
-            y: h.y,
-          }));
+      action = () => {
+        const isPoison = spell === "PoisonCloud",
+          isFire = spell === "FireWall";
+        const duration = isFire
+          ? Math.min(
+              (L(g, r, "MC") + 3 * l) * 500,
+              [0, 8e3, 12e3, 15e3, 18e3, 21e3, 24e3][l] ?? 25e3,
+            )
+          : isPoison
+            ? 3e3 + L(g, r, "SC") * 100
+            : 3e3;
+        const e = g.schedule("magic", isFire ? 0 : isPoison ? 800 : 300, r, r, 0, "None", spell);
+        e.durationMs = duration;
+        e.level = l;
+        e.location = { x: center.x, y: center.y };
       };
       break;
     case "Healing": {
-      const m = l && !l.dead && (sameParty(e, t, l)) ? l : t;
-      v = () => e.schedule("heal", 500, t, m, g("SC"), "None", r);
+      const a =
+        target && !target.dead && (target.id === r.id || sameParty(g, r, target)) ? target : r;
+      target = a;
+      action = () => {
+        for (const recipient of skillAffixTargets(g, r, spell, a, (ally) => ally.hp < ally.maxHP))
+          g.schedule("heal", 500, r, recipient, power("SC"), "None", spell);
+      };
       break;
     }
     case "MassHealing":
-      v = () => {
-        for (const m of partyAllies(e, t).filter((M) => M.map === t.map && P(M, h) <= 1))
-          e.schedule("heal", 500, t, m, g("SC"), "None", r);
+      action = () => {
+        for (const a of partyAllies(g, r).filter(
+          (a2) => a2.map === r.map && P(a2, center) <= 1 + skillAreaBonus(r),
+        ))
+          g.schedule("heal", 500, r, a, power("SC"), "None", spell);
       };
       break;
     case "Poisoning": {
-      v = () => {
-        const duration = (20 + s * 7 + L(e, t, "SC") * 2) * 1e3;
-        for (const m of enemies(e, t).filter((m) => P(t, m) <= a.Range)) {
-          const buff = e.buff(m, "Green", duration, poisoningDamage(s, t.stats), {}, t.id, r);
-          if (buff) buff.interval = 1e3;
-          e.buff(m, "DreamPoisonArmour", duration, Math.min(100, 4 * s), {}, t.id, r);
+      action = () => {
+        const duration = (20 + l * 7 + L(g, r, "SC") * 2) * 1e3;
+        for (const a of enemies(g, r).filter((a) => P(r, a) <= d.Range + skillAreaBonus(r))) {
+          const b = g.buff(a, "Green", duration, poisoningDamage(l, r.stats), {}, r.id, spell);
+          if (b) b.interval = 1e3;
+          g.buff(a, "DreamPoisonArmour", duration, Math.min(100, 4 * l), {}, r.id, spell);
         }
       };
       break;
     }
     case "GhostBurn": {
-      const m = p();
-      v = () =>
-        e.buff(
-          m,
-          "GhostBurn",
-          5e3 + 3e3 * s + Math.trunc(L(e, t, "SC") / 10),
-          0,
-          {
-            MinDCRatePercent: -(3 + 2 * s),
-            MaxDCRatePercent: -(3 + 2 * s),
-          },
-          t.id,
-          r,
-        );
+      const a = enemy2();
+      action = () => {
+        for (const recipient of skillAffixTargets(g, r, spell, a))
+          g.buff(
+            recipient,
+            "GhostBurn",
+            5e3 + 3e3 * l + Math.trunc(L(g, r, "SC") / 10),
+            0,
+            { MinDCRatePercent: -(3 + 2 * l), MaxDCRatePercent: -(3 + 2 * l) },
+            r.id,
+            spell,
+          );
+      };
       break;
     }
     case "Hiding":
-      v = () => e.buff(t, "Hiding", (8 * s + L(e, t, "SC")) * 500 + 500);
+      action = () => g.buff(r, "Hiding", (8 * l + L(g, r, "SC")) * 500 + 500);
       break;
     case "BlessedArmour":
-      v = () => {
-        const m = L(e, t, "SC"),
-          M = m < 70 ? m * 8e3 : m * 3e3 + 35e4;
-        for (const k of partyAllies(e, t).filter((w) => w.map === t.map && P(w, h) <= 1)) {
-          const w = k.id === t.id ? 2 * s * (1 + Math.trunc((t.level - 1) / 10)) : 2 * s;
-          e.buff(
-            k,
+      action = () => {
+        const sc = L(g, r, "SC"),
+          duration = sc < 70 ? sc * 8e3 : sc * 3e3 + 35e4;
+        for (const a of partyAllies(g, r).filter(
+          (a2) => a2.map === r.map && P(a2, center) <= 1 + skillAreaBonus(r),
+        )) {
+          const value = a.id === r.id ? 2 * l * (1 + Math.trunc((r.level - 1) / 10)) : 2 * l;
+          g.buff(
+            a,
             "BlessedArmour",
-            M,
+            duration,
             0,
-            {
-              MinAC: w,
-              MaxAC: w,
-              MinMAC: w,
-              MaxMAC: w,
-            },
-            t.id,
-            r,
+            { MinAC: value, MaxAC: value, MinMAC: value, MaxMAC: value },
+            r.id,
+            spell,
           );
         }
       };
       break;
     case "MagicShield":
-      v = () => e.buff(t, "MagicShield", (5 + L(e, t, "MC")) * 1e3, s, {}, t.id, r);
+      action = () => g.buff(r, "MagicShield", (5 + L(g, r, "MC")) * 1e3, l, {}, r.id, spell);
       break;
     case "BloodDragon":
-      v = () =>
-        e.buff(
-          t,
+      action = () =>
+        g.buff(
           r,
-          s >= 3 ? 3e5 : (L(e, t, "DC") + 25 * s) * 200,
+          spell,
+          l >= 3 ? 3e5 : (L(g, r, "DC") + 25 * l) * 200,
           0,
           {
-            DreamCritPercent: Math.min(3, s) * 10,
-            DreamCritDamagePercent: Math.min(3, s) * 6,
-            AttackSpeed: Math.min(3, s) + 1,
+            DreamCritPercent: Math.min(3, l) * 10,
+            DreamCritDamagePercent: Math.min(3, l) * 6,
+            AttackSpeed: Math.min(3, l) + 1,
           },
-          t.id,
-          r,
+          r.id,
+          spell,
         );
       break;
     case "DiamondBody": {
-      const m = Math.min(6, s),
-        M = Math.min(3, m);
-      v = () =>
-        e.buff(
-          t,
+      const rank = Math.min(6, l),
+        v = Math.min(3, rank);
+      action = () =>
+        g.buff(
           r,
-          s >= 3 ? 3e5 : L(e, t, "DC") * 400 + s * 5e3,
-          m,
+          spell,
+          l >= 3 ? 3e5 : L(g, r, "DC") * 400 + l * 5e3,
+          rank,
           {
-            MinAC: M * 8,
-            MaxAC: M * 8,
-            MinMAC: M * 8,
-            MaxMAC: M * 8,
-            NoFlinchPercent: 7 * M,
-            HPRatePercent: [0, 0, 0, 0, 20, 40, 70][m],
-            PotionHealingPercent: [0, 0, 0, 0, 10, 15, 20][m],
+            MinAC: v * 8,
+            MaxAC: v * 8,
+            MinMAC: v * 8,
+            MaxMAC: v * 8,
+            NoFlinchPercent: 7 * v,
+            HPRatePercent: [0, 0, 0, 0, 20, 40, 70][rank],
+            PotionHealingPercent: [0, 0, 0, 0, 10, 15, 20][rank],
           },
-          t.id,
-          r,
+          r.id,
+          spell,
         );
       break;
     }
     case "Abyss": {
-      const m = Math.min(6, s);
-      v = () =>
-        e.buff(
-          t,
+      const rank = Math.min(6, l);
+      action = () =>
+        g.buff(
           r,
-          (s + 5) * 3e3,
-          m,
+          spell,
+          (l + 5) * 3e3,
+          rank,
           {
-            DreamMagicDamagePercent: 3 + m,
-            ManaPenaltyPercent: [0, 6, 7, 8, 9, 10, 12][m],
-            DreamCritPercent: m >= 4 ? [10, 15, 25][m - 4] : 0,
+            DreamMagicDamagePercent: 3 + rank,
+            ManaPenaltyPercent: [0, 6, 7, 8, 9, 10, 12][rank],
+            DreamCritPercent: rank >= 4 ? [10, 15, 25][rank - 4] : 0,
           },
-          t.id,
-          r,
+          r.id,
+          spell,
         );
       break;
     }
     case "InnateQi":
-      v = () =>
-        e.buff(
-          t,
+      action = () =>
+        g.buff(
           r,
-          L(e, t, "SC") * 500 + Math.min(s, 3) * 5e3,
-          Math.min(6, s),
-          {
-            SpiritDamagePercent: 10 * Math.min(6, s),
-          },
-          t.id,
-          r,
+          spell,
+          L(g, r, "SC") * 500 + Math.min(l, 3) * 5e3,
+          Math.min(6, l),
+          { SpiritDamagePercent: 10 * Math.min(6, l) },
+          r.id,
+          spell,
         );
       break;
     case "BeastArmour": {
-      const m = pets(e, t).find(
-        (M) =>
-          [14, 62].includes(e.monsters.get(M.definition)?.DreamOriginalId) && !M.special?.nativeBeastArmourRank,
+      const pet = pets(g, r).find(
+        (a) =>
+          [14, 62].includes(g.monsters.get(a.definition)?.DreamOriginalId) &&
+          !a.special?.nativeBeastArmourRank,
       );
-      if (!m) throw new b(message("core.dream-magic.castDream.019bf7dc80"));
-      v = () => {
-        ((m.special ??= {}),
-          (m.special.nativeBeastArmourRank = s),
-          (m.art = e.rules.monsters.find((M) => M.DreamOriginalId === 82)?.Image || m.art),
-          (m.name = e.monsters.get(m.definition)?.DreamOriginalId === 14 ? "SacredBeastGuard" : "\u5723\u517D"),
-          e.refreshActor(m),
-          e.emit("ObjectShow", {
-            ObjectID: m.id,
-            Duration: 500,
-          }));
+      if (!pet) throw new b(message("core.dream-magic.castDream.019bf7dc80"));
+      action = () => {
+        pet.special ??= {};
+        pet.special.nativeBeastArmourRank = l;
+        pet.art = g.rules.monsters.find((m) => m.DreamOriginalId === 82)?.Image || pet.art;
+        pet.name =
+          g.monsters.get(pet.definition)?.DreamOriginalId === 14
+            ? "SacredBeastGuard"
+            : "\u5723\u517D";
+        g.refreshActor(pet);
+        g.emit("ObjectShow", { ObjectID: pet.id, Duration: 500 });
       };
       break;
     }
@@ -7447,117 +7556,141 @@ function zs(e, t, a, i) {
     case "AdvancedSummon":
     case "SummonTiger":
     case "SummonMoonSpirit":
-      if (!e.freeNear(t.map, t, 3)) throw new b(message("core.dream-magic.castDream.b60b3b41b5"));
-      v = () => Qs(e, t, a, s);
+      if (!g.freeNear(r.map, r, 3)) throw new b(message("core.dream-magic.castDream.b60b3b41b5"));
+      action = () => Qs(g, r, d, l);
       break;
     case "LionRoar":
-      v = () => {
-        for (const m of enemies(e, t).filter(
-          (M) => P(M, t) <= Math.min(4, s + 1) && e.monsters.get(M.definition).Level <= t.level - 2,
+      action = () => {
+        for (const a of enemies(g, r).filter(
+          (a2) =>
+            P(a2, r) <= Math.min(4, l + 1) + skillAreaBonus(r) &&
+            g.monsters.get(a2.definition).Level <= r.level - 2,
         ))
-          e.buff(m, "LRParalysis", s * 2e3, 0, {}, t.id, r);
+          g.buff(a, "LRParalysis", l * 2e3, 0, {}, r.id, spell);
       };
       break;
     case "FlashSlash":
-      v = () => {
-        const m = direction(t, h),
-          [M, k] = U[m],
-          w = e.geometry.get(t.map);
-        t.dir = m;
-        for (let D = 0; D < s + 1; D++) {
-          const E = t.x + M,
-            W = t.y + k;
+      action = () => {
+        const struck = new Set(),
+          origin = { ...r },
+          dir = direction(r, center),
+          [dx, dy] = U[dir],
+          geom = g.geometry.get(r.map);
+        r.dir = dir;
+        for (let step2 = 0; step2 < l + 1; step2++) {
+          const x = r.x + dx,
+            y = r.y + dy;
           if (
-            E < 0 ||
-            W < 0 ||
-            E >= w.width ||
-            W >= w.height ||
-            w.solid[W * w.width + E] ||
-            e
-              .map(t.map)
+            x < 0 ||
+            y < 0 ||
+            x >= geom.width ||
+            y >= geom.height ||
+            geom.solid[y * geom.width + x] ||
+            g
+              .map(r.map)
               .actors.some(
-                (j) => !j.dead && (j.kind === "npc" || j.friendly) && j.x === E && j.y === W,
+                (a) => !a.dead && (a.kind === "npc" || a.friendly) && a.x === x && a.y === y,
               )
           )
             break;
-          ((t.x = E), (t.y = W));
-          for (const j of enemies(e, t).filter((A) => A.x === E && A.y === W))
-            y(j, Math.trunc(L(e, t, "DC") * (s + 4) * 0.5), 500, "AC");
+          r.x = x;
+          r.y = y;
+          for (const a of enemies(g, r).filter(
+            (a2) =>
+              !struck.has(a2.id) &&
+              skillTileDistance(a2, { x, y }) <= skillAreaBonus(r) &&
+              (a2.x - origin.x) * dx + (a2.y - origin.y) * dy > 0,
+          )) {
+            struck.add(a.id);
+            hit(a, Math.trunc(L(g, r, "DC") * (l + 4) * 0.5), 500, "AC");
+          }
         }
       };
       break;
     case "ElectricShock": {
-      const m = p(),
-        M = e.monsters.get(m.definition),
-        k = Gs(M);
-      if (k === null || m.special?.elite || m.special?.nativeAffixType)
+      const a = enemy2(),
+        def = g.monsters.get(a.definition);
+      const required = Gs(def);
+      if (required === null || a.special?.elite || a.special?.nativeAffixType)
         throw new b(message("core.dream-magic.castDream.2a0a3eb47b"));
-      if (k > t.level)
-        throw new b(
-          message("core.dream-magic.castDream.8e84096164", {
-            p0: k,
-          }),
-        );
-      if (t.level - M.Level < 3) throw new b(message("core.dream-magic.castDream.fcd380a876"));
-      if (pets(e, t).filter((pet) => pet.special?.dreamTamed || pet.special?.tameUntil).length >= (s === 1 ? 1 : 3))
+      if (required > r.level)
+        throw new b(message("core.dream-magic.castDream.8e84096164", { p0: required }));
+      if (r.level - def.Level < 3) throw new b(message("core.dream-magic.castDream.fcd380a876"));
+      if (
+        pets(g, r).filter((pet) => pet.special?.dreamTamed || pet.special?.tameUntil).length >=
+        (l === 1 ? 1 : 3)
+      )
         throw new b(message("core.dream-magic.castDream.b245cda302"));
-      v = () => {
-        const w = Math.max(1, Math.trunc((70 - L(e, t, "MC")) / 10));
-        if (e.rng.next(w) !== 0) {
-          e.say(message("core.dream-magic.castDream.0b855f3c9e"));
-          return;
-        }
-        (m.spawn !== void 0 &&
-          ((e.map(m.map).respawns[m.spawn] =
-            e.time + e.region(m.map).spawns[m.spawn].respawnMinutes * 6e4),
-          (m.spawn = void 0)),
-          (m.friendly = !0),
-          (m.master = t.id),
-          (m.target = 0),
-          (m.buffs = []),
-          (m.special = {
-            ...m.special,
-            dreamPet: !0,
-            dreamTamed: !0,
+      action = () => {
+        const recipients = skillAffixTargets(g, r, spell, a, (candidate) => {
+          const monster = g.monsters.get(candidate.definition),
+            required = Gs(monster);
+          return (
+            required !== null &&
+            required <= r.level &&
+            r.level - monster.Level >= 3 &&
+            !candidate.special?.elite &&
+            !candidate.special?.nativeAffixType
+          );
+        });
+        for (const a of recipients) {
+          if (
+            pets(g, r).filter((pet) => pet.special?.dreamTamed || pet.special?.tameUntil).length >=
+            (l === 1 ? 1 : 3)
+          )
+            break;
+          const divisor = Math.max(1, Math.trunc((70 - L(g, r, "MC")) / 10));
+          if (g.rng.next(divisor) !== 0) {
+            g.say(message("core.dream-magic.castDream.0b855f3c9e"));
+            continue;
+          }
+          if (a.spawn !== void 0) {
+            g.map(a.map).respawns[a.spawn] =
+              g.time + g.region(a.map).spawns[a.spawn].respawnMinutes * 6e4;
+            a.spawn = void 0;
+          }
+          a.friendly = true;
+          a.master = r.id;
+          a.target = 0;
+          a.buffs = [];
+          a.special = {
+            ...a.special,
+            dreamPet: true,
+            dreamTamed: true,
             petLevel: 0,
             maxPetLevel: 3,
             tameUntil: 0,
-          }),
-          e.refreshActor(m),
-          e.say(
+          };
+          g.refreshActor(a);
+          g.say(
             message("core.dream-magic.castDream.76b2142e79", {
-              p0: entityText("monsters", m.definition),
+              p0: entityText("monsters", a.definition),
             }),
-          ));
+          );
+        }
       };
       break;
     }
     default:
-      throw new b(
-        message("core.dream-magic.castDream.fa2913ca98", {
-          p0: r,
-        }),
-      );
+      throw new b(message("core.dream-magic.castDream.fa2913ca98", { p0: spell }));
   }
-  const x = dreamCastDelay(t.stats);
-  (v(),
-    (t.mp -= c),
-    (n.s.CastTime = e.time + o.cooldown),
-    (t.spellAt = e.time + x),
-    (t.actionAt = e.time + Math.min(600, x)),
-    e.emit("Magic", {
-      ObjectID: t.id,
-      Spell: r,
-      Cast: !0,
-      Direction: F[t.dir],
-      Target: {
-        x: h.x,
-        y: h.y,
-      },
-      TargetID: l?.id || 0,
-    }));
+  const interval = dreamCastDelay(r.stats);
+  action();
+  r.mp -= cost;
+  skill.s.CastTime = g.time + n.cooldown;
+  r.spellAt = g.time + interval;
+  r.actionAt = g.time + Math.min(600, interval);
+  g.emit("Magic", {
+    ObjectID: r.id,
+    Spell: spell,
+    Cast: true,
+    Direction: F[r.dir],
+    Target: { x: center.x, y: center.y },
+    TargetID: target?.id || 0,
+    AreaBonus: skillAreaBonus(r),
+    AreaBaseRadius: skillAreaVisualBase(g, r, spell),
+  });
 }
-
 
 function Vs(e, t, a, i) {
   if (i.spell === "FireWall" || i.spell === "PoisonCloud" || i.spell === "DragonFlame") {
@@ -7796,48 +7929,49 @@ function Zt(e, t, a, i, n) {
     r
   );
 }
-function si(e, t, a, i) {
-  if (e.skill(t, i.spell || "")?.d.DreamSkill) {
-    Vs(e, t, a, i);
+function si(g, r, target, e) {
+  if (g.skill(r, e.spell || "")?.d.DreamSkill) {
+    Vs(g, r, target, e);
     return;
   }
-  const n = i.level || 0,
-    s = e.monsters.get(a.definition);
-  switch (i.spell) {
+  const level = e.level || 0,
+    def = g.monsters.get(target.definition);
+  switch (e.spell) {
     case "Blink": {
-      const o = i.location;
-      if (!e.walkable(t.map, o.x, o.y, t.id) || e.rng.next(4) >= n + 1) return;
-      ((t.x = o.x),
-        (t.y = o.y),
-        e.buff(t, "TemporalFlux", 3e4, 0, {
-          TeleportManaPenaltyPercent: 30,
-        }));
+      const at = e.location;
+      if (!g.walkable(r.map, at.x, at.y, r.id) || g.rng.next(4) >= level + 1) return;
+      r.x = at.x;
+      r.y = at.y;
+      g.buff(r, "TemporalFlux", 3e4, 0, { TeleportManaPenaltyPercent: 30 });
       break;
     }
     case "Teleport": {
-      const o = e.rules.world.maps.find((h) => h.start),
-        r = e.geometry.get(o.id),
-        c = Math.trunc(r.width / (n + 1)),
-        l = Math.trunc(r.height / (n + 1));
-      let u = !1;
-      for (let h = 0; h < 200; h++) {
-        const p = o.center[0] + e.rng.next(c, -c),
-          g = o.center[1] + e.rng.next(l, -l);
-        if (e.walkable(o.id, p, g, t.id)) {
-          ((t.map = o.id), (t.x = p), (t.y = g), e.initializeMap(t.map), e.bringPets(t), (u = !0));
+      const home = g.rules.world.maps.find((m) => m.start),
+        geom = g.geometry.get(home.id);
+      const sx = Math.trunc(geom.width / (level + 1)),
+        sy = Math.trunc(geom.height / (level + 1));
+      let found = false;
+      for (let i = 0; i < 200; i++) {
+        const x = home.center[0] + g.rng.next(sx, -sx),
+          y = home.center[1] + g.rng.next(sy, -sy);
+        if (g.walkable(home.id, x, y, r.id)) {
+          r.map = home.id;
+          r.x = x;
+          r.y = y;
+          g.initializeMap(r.map);
+          g.bringPets(r);
+          found = true;
           break;
         }
       }
-      if (!u) return;
-      e.buff(t, "TemporalFlux", 3e4, 0, {
-        TeleportManaPenaltyPercent: 30,
-      });
+      if (!found) return;
+      g.buff(r, "TemporalFlux", 3e4, 0, { TeleportManaPenaltyPercent: 30 });
       break;
     }
     case "Purification":
-      if (!(a.id === t.id || (a.friendly || sameParty(e, t, a))) || e.rng.next(4) > n) return;
-      ((a.buffs = a.buffs.filter(
-        (o) =>
+      if (!(target.id === r.id || target.friendly || sameParty(g, r, target)) || g.rng.next(4) > level) return;
+      target.buffs = target.buffs.filter(
+        (b) =>
           ![
             "Green",
             "Red",
@@ -7852,113 +7986,128 @@ function si(e, t, a, i) {
             "DelayedExplosion",
             "Bleeding",
             "Hallucination",
-          ].includes(o.type),
-      )),
-        e.refreshActor(a));
+          ].includes(b.type),
+      );
+      g.refreshActor(target);
       break;
     case "SummonSkeleton":
     case "SummonShinsu":
     case "SummonHolyDeva": {
-      const o =
-          e.rules.monsterSettings[
-            i.spell === "SummonSkeleton"
+      const name =
+          g.rules.monsterSettings[
+            e.spell === "SummonSkeleton"
               ? "SkeletonName"
-              : i.spell === "SummonShinsu"
+              : e.spell === "SummonShinsu"
                 ? "ShinsuName"
                 : "AngelName"
           ],
-        r = e.rules.monsters.find((h) => h.Name === o),
-        c = e.freeNear(t.map, t, 3);
-      if (!r || !c) return;
-      const l = Object.values(e.maps)
-        .flatMap((h) => h.actors)
-        .find((h) => h.master === t.id && h.definition === r.Index && !h.dead);
-      if (l) {
-        l.special.maxPetLevel = summonPetCap(n);
-        l.special.summonSpell = i.spell;
-        e.refreshActor(l);
-        (e.bringPets(t), (l.x = c.x), (l.y = c.y));
+        def2 = g.rules.monsters.find((d) => d.Name === name),
+        spot = g.freeNear(r.map, r, 3);
+      if (!def2 || !spot) return;
+      const old = Object.values(g.maps)
+        .flatMap((m) => m.actors)
+        .find((a) => a.master === r.id && a.definition === def2.Index && !a.dead);
+      if (old) {
+        old.special.maxPetLevel = summonPetCap(level);
+        old.special.summonSpell = e.spell;
+        g.refreshActor(old);
+        g.bringPets(r);
+        old.x = spot.x;
+        old.y = spot.y;
         return;
       }
-      const u = e.newMonster(r, t.map, c);
-      ((u.friendly = !0),
-        (u.master = t.id),
-        (u.special.petLevel = n),
-        (u.special.maxPetLevel = summonPetCap(n)),
-        (u.special.summonSpell = i.spell),
-        e.refreshActor(u),
-        (u.hp = u.maxHP),
-        (u.actionAt = e.time + 1e3),
-        e.map(t.map).actors.push(u));
+      const pet = g.newMonster(def2, r.map, spot);
+      pet.friendly = true;
+      pet.master = r.id;
+      pet.special.petLevel = level;
+      pet.special.maxPetLevel = summonPetCap(level);
+      pet.special.summonSpell = e.spell;
+      g.refreshActor(pet);
+      pet.hp = pet.maxHP;
+      pet.actionAt = g.time + 1e3;
+      g.map(r.map).actors.push(pet);
       break;
     }
     case "Mirroring": {
-      const o = e.map(t.map).actors.find((u) => u.ai === 55 && u.master === t.id && !u.dead);
-      if (o) {
-        e.die(o, t);
+      const existing = g
+        .map(r.map)
+        .actors.find((a2) => a2.ai === 55 && a2.master === r.id && !a2.dead);
+      if (existing) {
+        g.die(existing, r);
         return;
       }
-      const r = e.rules.monsters.find((u) => u.Name === e.rules.monsterSettings.CloneName),
-        c = e.freeNear(t.map, t, 2);
-      if (!r || !c) return;
-      const l = e.newMonster(r, t.map, c);
-      ((l.friendly = !0),
-        (l.master = t.id),
-        (l.actionAt = e.time + 1e3),
-        e.map(t.map).actors.push(l));
+      const def2 = g.rules.monsters.find((m) => m.Name === g.rules.monsterSettings.CloneName),
+        spot = g.freeNear(r.map, r, 2);
+      if (!def2 || !spot) return;
+      const a = g.newMonster(def2, r.map, spot);
+      a.friendly = true;
+      a.master = r.id;
+      a.actionAt = g.time + 1e3;
+      g.map(r.map).actors.push(a);
       break;
     }
     case "ElectricShock": {
-      if (!s || a.friendly) return;
-      if (e.rng.next(4 - n) > 0) {
-        if (e.rng.next(2) === 0) {
-          const u = e.skill(t, "ElectricShock")?.s;
-          u && e.levelSkill(t, u);
+      if (!def || target.friendly) return;
+      if (g.rng.next(4 - level) > 0) {
+        if (g.rng.next(2) === 0) {
+          const skill = g.skill(r, "ElectricShock")?.s;
+          if (skill && !e.affixRepeat) g.levelSkill(r, skill);
         }
         return;
       }
-      const o = e.skill(t, "ElectricShock")?.s;
-      if ((o && e.levelSkill(t, o), e.rng.next(2) > 0)) {
-        (e.buff(a, "Shock", (n * 5 + 10) * 1e3), (a.target = 0));
+      const shockSkill = g.skill(r, "ElectricShock")?.s;
+      if (shockSkill && !e.affixRepeat) g.levelSkill(r, shockSkill);
+      if (g.rng.next(2) > 0) {
+        g.buff(target, "Shock", (level * 5 + 10) * 1e3);
+        target.target = 0;
         return;
       }
-      if (s.Level > t.level + 2 || !s.CanTame) return;
-      const r = Object.values(e.maps)
-        .flatMap((u) => u.actors)
-        .filter((u) => u.friendly && u.master === t.id && !u.dead &&
-          (u.special?.tameUntil || u.special?.dreamTamed));
+      if (def.Level > r.level + 2 || !def.CanTame) return;
+      const pets2 = Object.values(g.maps)
+        .flatMap((m) => m.actors)
+        .filter(
+          (a) =>
+            a.friendly &&
+            a.master === r.id &&
+            !a.dead &&
+            (a.special?.tameUntil || a.special?.dreamTamed),
+        );
       if (
-        s.IsBoss &&
-        r.filter((u) => e.monsters.get(u.definition)?.IsBoss).length >=
-          e.rules.constants.MaxBossTames
+        def.IsBoss &&
+        pets2.filter((a) => g.monsters.get(a.definition)?.IsBoss).length >=
+          g.rules.constants.MaxBossTames
       )
         return;
-      if (e.rng.next(t.level + 20 + n * 5) <= s.Level + 10) {
-        e.rng.next(5) > 0 && (e.buff(a, "TameRage", (e.rng.next(20) + 10) * 1e3), (a.target = 0));
+      if (g.rng.next(r.level + 20 + level * 5) <= def.Level + 10) {
+        if (g.rng.next(5) > 0) {
+          g.buff(target, "TameRage", (g.rng.next(20) + 10) * 1e3);
+          target.target = 0;
+        }
         return;
       }
-      if (r.length >= n + 2) return;
-      const c = Math.trunc((a.stats.HP || 0) / 100),
-        l = c <= 2 ? 2 : c * 2;
-      if (e.rng.next(l) !== 0) return;
-      (a.spawn !== void 0 &&
-        ((e.map(a.map).respawns[a.spawn] =
-          e.time + e.region(a.map).spawns[a.spawn].respawnMinutes * 6e4),
-        (a.spawn = void 0)),
-        (a.friendly = !0),
-        (a.master = t.id),
-        (a.target = 0),
-        (a.buffs = []),
-        (a.special ??= {}),
-        (a.special.petLevel = 0),
-        (a.special.maxPetLevel = 1 + n * 2),
-        (a.special.tameUntil = e.time + 36e5),
-        e.refreshActor(a),
-        e.say(
-          message("core.magic.completeMagic.76b2142e79", {
-            p0: entityText("monsters", a.definition),
-          }),
-        ));
+      if (pets2.length >= level + 2) return;
+      const hp = Math.trunc((target.stats.HP || 0) / 100),
+        rate = hp <= 2 ? 2 : hp * 2;
+      if (g.rng.next(rate) !== 0) return;
+      if (target.spawn !== void 0) {
+        g.map(target.map).respawns[target.spawn] =
+          g.time + g.region(target.map).spawns[target.spawn].respawnMinutes * 6e4;
+        target.spawn = void 0;
+      }
+      target.friendly = true;
+      target.master = r.id;
+      target.target = 0;
+      target.buffs = [];
+      target.special ??= {};
+      target.special.petLevel = 0;
+      target.special.maxPetLevel = 1 + level * 2;
+      target.special.tameUntil = g.time + 36e5;
+      g.refreshActor(target);
+      g.say(
+        message("core.magic.completeMagic.76b2142e79", {
+          p0: entityText("monsters", target.definition),
+        }),
+      );
       break;
     }
     case "FireWall":
@@ -7966,313 +8115,344 @@ function si(e, t, a, i) {
     case "MeteorStrike":
     case "PoisonCloud":
     case "HealingCircle":
-      xi(e, t, i);
+      xi(g, r, e);
       break;
     case "TrapHexagon":
-      for (const o of e
-        .map(t.map)
+      for (const a of g
+        .map(r.map)
         .actors.filter(
-          (r) =>
-            r.kind === "monster" &&
-            !r.dead &&
-            !r.friendly &&
-            P(r, i.location) <= 1 &&
-            e.monsters.get(r.definition).Level <= t.level + 2,
-        ))
-        (e.buff(o, "Trap", i.damage), (o.target = 0));
+          (a2) =>
+            a2.kind === "monster" &&
+            !a2.dead &&
+            !a2.friendly &&
+            P(a2, e.location) <= 1 + (e.areaBonus ?? skillAreaBonus(r)) &&
+            g.monsters.get(a2.definition).Level <= r.level + 2,
+        )) {
+        g.buff(a, "Trap", e.damage);
+        a.target = 0;
+      }
       break;
     case "Curse":
-      for (const o of e
-        .map(t.map)
+      for (const a of g
+        .map(r.map)
         .actors.filter(
-          (r) => r.kind === "monster" && !r.dead && !r.friendly && P(r, i.location) <= 3,
+          (a2) =>
+            a2.kind === "monster" &&
+            !a2.dead &&
+            !a2.friendly &&
+            P(a2, e.location) <= 3 + (e.areaBonus ?? skillAreaBonus(r)),
         ))
-        if (e.rng.next(10) < 4) {
-          e.buff(o, "Slow", i.damage * 1e3);
-          const r = 1 + (n + 1) * 2;
-          e.buff(o, "Curse", i.damage * 1e3, 0, {
-            MaxDCRatePercent: -r,
-            MaxMCRatePercent: -r,
-            MaxSCRatePercent: -r,
+        if (g.rng.next(10) < 4) {
+          g.buff(a, "Slow", e.damage * 1e3);
+          const value = 1 + (level + 1) * 2;
+          g.buff(a, "Curse", e.damage * 1e3, 0, {
+            MaxDCRatePercent: -value,
+            MaxMCRatePercent: -value,
+            MaxSCRatePercent: -value,
           });
         }
       break;
     case "Plague":
-      for (const o of e
-        .map(t.map)
+      for (const a of g
+        .map(r.map)
         .actors.filter(
-          (r) => r.kind === "monster" && !r.dead && !r.friendly && P(r, i.location) <= 1,
+          (a2) =>
+            a2.kind === "monster" &&
+            !a2.dead &&
+            !a2.friendly &&
+            P(a2, e.location) <= 1 + (e.areaBonus ?? skillAreaBonus(r)),
         )) {
-        const r = e.rng.next(15),
-          c = r < 3 ? "Slow" : r < 5 ? "Frozen" : r < 10 ? i.effect?.type : void 0;
-        if (c) {
-          const l = c === "Red" ? Math.trunc(i.damage / 15) + n + 1 : i.damage + (n + 1) * 2;
-          e.buff(o, c, ((n + 1) * 2 + Math.trunc(i.damage / 10)) * 1e3, l);
+        const chance = g.rng.next(15),
+          type =
+            chance < 3 ? "Slow" : chance < 5 ? "Frozen" : chance < 10 ? e.effect?.type : void 0;
+        if (type) {
+          const value =
+            type === "Red" ? Math.trunc(e.damage / 15) + level + 1 : e.damage + (level + 1) * 2;
+          g.buff(a, type, ((level + 1) * 2 + Math.trunc(e.damage / 10)) * 1e3, value);
         }
-        e.damage(t, o, (t.stats.MaxSC || 0) * 2, "MAC", i.spell);
+        g.damage(r, a, (r.stats.MaxSC || 0) * 2, "MAC", e.spell);
       }
       break;
     case "Hallucination":
-      if (!s || a.friendly || P(t, a) > 7 || e.rng.next(t.level + 20 + n * 5) <= s.Level + 10)
-        return;
-      (e.buff(a, "Hallucination", (e.rng.next(20) + 10) * 1e3), (a.target = 0));
-      break;
-    case "FrostCrunch":
-      if (!s || t.level + 10 < s.Level) return;
-      (e.rng.next(20) <= n && e.buff(a, "Slow", (5 + e.rng.next(5)) * 1e3),
-        e.rng.next(40) <= n && e.buff(a, "Frozen", (5 + e.rng.next(t.stats.Freezing || 0)) * 1e3));
-      break;
-    case "LionRoar":
-      for (const o of e
-        .map(t.map)
-        .actors.filter(
-          (r) =>
-            r.kind === "monster" &&
-            !r.dead &&
-            !r.friendly &&
-            P(r, i.location) <= 2 &&
-            e.monsters.get(r.definition).Level <= t.level + 3,
-        ))
-        e.buff(o, "LRParalysis", (n + 2) * 1e3);
-      break;
-    case "Entrapment": {
-      if (!s || a.friendly || P(t, a) > 7 || s.Level >= t.level + 5 + e.rng.next(8)) return;
-      const o = (t.dir + 4) % 8,
-        r = Math.abs(t.x - a.x),
-        c = Math.abs(t.y - a.y),
-        l = o % 2 ? Math.min(r, c) : Math.max(0, o === 0 || o === 4 ? c - 2 : r - 2);
       if (
-        e.rng.next(30) >= (n + 1) * 3 + t.level - s.Level + 9 ||
-        (e.buff(a, "Paralysis", Se((n + 1) * 0.8) * 1e3), !Zt(e, t, a, o, l))
+        !def ||
+        target.friendly ||
+        P(r, target) > 7 ||
+        g.rng.next(r.level + 20 + level * 5) <= def.Level + 10
       )
         return;
+      g.buff(target, "Hallucination", (g.rng.next(20) + 10) * 1e3);
+      target.target = 0;
+      break;
+    case "FrostCrunch":
+      if (!def || r.level + 10 < def.Level) return;
+      if (g.rng.next(20) <= level) g.buff(target, "Slow", (5 + g.rng.next(5)) * 1e3);
+      if (g.rng.next(40) <= level)
+        g.buff(target, "Frozen", (5 + g.rng.next(r.stats.Freezing || 0)) * 1e3);
+      break;
+    case "LionRoar":
+      for (const a of g
+        .map(r.map)
+        .actors.filter(
+          (a2) =>
+            a2.kind === "monster" &&
+            !a2.dead &&
+            !a2.friendly &&
+            P(a2, e.location) <= 2 + (e.areaBonus ?? skillAreaBonus(r)) &&
+            g.monsters.get(a2.definition).Level <= r.level + 3,
+        ))
+        g.buff(a, "LRParalysis", (level + 2) * 1e3);
+      break;
+    case "Entrapment": {
+      if (!def || target.friendly || P(r, target) > 7 || def.Level >= r.level + 5 + g.rng.next(8))
+        return;
+      const dir = (r.dir + 4) % 8,
+        dx = Math.abs(r.x - target.x),
+        dy = Math.abs(r.y - target.y);
+      const cells =
+        dir % 2 ? Math.min(dx, dy) : Math.max(0, dir === 0 || dir === 4 ? dy - 2 : dx - 2);
+      if (g.rng.next(30) >= (level + 1) * 3 + r.level - def.Level + 9) return;
+      g.buff(target, "Paralysis", Se((level + 1) * 0.8) * 1e3);
+      if (!Zt(g, r, target, dir, cells)) return;
       break;
     }
     case "Revelation":
-      if (e.rng.next(4) > n || a.buffs.some((o) => o.type === "Revelation")) return;
-      e.buff(a, "Revelation", i.damage * 1e3);
+      if (g.rng.next(4) > level || target.buffs.some((b) => b.type === "Revelation")) return;
+      g.buff(target, "Revelation", e.damage * 1e3);
       break;
   }
-  if (i.trainSpell && i.trainSpell !== "ElectricShock") {
-    const o = e.skill(t, i.trainSpell)?.s;
-    o && e.levelSkill(t, o);
+  if (e.trainSpell && e.trainSpell !== "ElectricShock") {
+    const skill = g.skill(r, e.trainSpell)?.s;
+    if (skill) g.levelSkill(r, skill);
   }
 }
 
-
-function wt(e, t, a) {
-  if (mountedItem(e, t)) throw new b(message("core.magic.castMagic.5c12d1da76"));
-  const i = String(a.Spell),
-    n = e.skill(t, i);
-  if (!n) throw new b(message("core.magic.castMagic.446bba28f3"));
-  if (i === "Hydra") {
-    yi(e, t, a);
+function wt(g, r, data) {
+  if (mountedItem(g, r)) throw new b(message("core.magic.castMagic.5c12d1da76"));
+  const spell = String(data.Spell),
+    magic = g.skill(r, spell);
+  if (!magic) throw new b(message("core.magic.castMagic.446bba28f3"));
+  if (spell === "Hydra") {
+    yi(g, r, data);
     return;
   }
-  if (n.d.DreamSkill) {
-    zs(e, t, n.d, a);
+  if (magic.d.DreamSkill) {
+    zs(g, r, magic.d, data);
     return;
   }
-  if (e.rules.adaptations.disabledSpells[i]) throw Error(e.rules.adaptations.disabledSpells[i]);
-  if (!Us.has(i)) throw new b(message("core.magic.castMagic.fe001409a7"));
-  if (["Fencing", "SpiritSword", "Slaying"].includes(i)) {
-    e.say(message("core.magic.castMagic.eaa7e33280"));
+  if (g.rules.adaptations.disabledSpells[spell])
+    throw Error(g.rules.adaptations.disabledSpells[spell]);
+  if (!Us.has(spell)) throw new b(message("core.magic.castMagic.fe001409a7"));
+  if (["Fencing", "SpiritSword", "Slaying"].includes(spell)) {
+    g.say(message("core.magic.castMagic.eaa7e33280"));
     return;
   }
-  const { d: s, s: o } = n,
-    r = o.Level;
-  if (e.time < Math.max(t.spellAt, t.actionAt, o.CastTime)) return;
-  let c = s.BaseCost + r * s.LevelCost;
-  if (
-    (["Teleport", "Blink"].includes(i) &&
-      t.stats.TeleportManaPenaltyPercent > 0 &&
-      (c += Math.trunc((c * t.stats.TeleportManaPenaltyPercent) / 100)),
-    t.stats.ManaPenaltyPercent > 0 && (c += Math.trunc((c * t.stats.ManaPenaltyPercent) / 100)),
-    i === "Plague" && (c = (t.stats.MaxSC || 0) + (t.stats.MinSC || 0)),
-    t.mp < c)
-  )
-    throw new b(message("core.magic.castMagic.26f1ab23c0"));
-  let l = i === "Poisoning" ? t : e.actor(Number(a.TargetID));
-  const u = {
-    x: Number(a.Location?.X ?? t.x),
-    y: Number(a.Location?.Y ?? t.y),
+  const { d, s } = magic,
+    level = s.Level;
+  if (g.time < Math.max(r.spellAt, r.actionAt, s.CastTime)) return;
+  let cost = d.BaseCost + level * d.LevelCost;
+  if (["Teleport", "Blink"].includes(spell) && r.stats.TeleportManaPenaltyPercent > 0)
+    cost += Math.trunc((cost * r.stats.TeleportManaPenaltyPercent) / 100);
+  if (r.stats.ManaPenaltyPercent > 0) cost += Math.trunc((cost * r.stats.ManaPenaltyPercent) / 100);
+  if (spell === "Plague") cost = (r.stats.MaxSC || 0) + (r.stats.MinSC || 0);
+  if (r.mp < cost) throw new b(message("core.magic.castMagic.26f1ab23c0"));
+  let target = spell === "Poisoning" ? r : g.actor(Number(data.TargetID));
+  const loc = {
+    x: Number(data.Location?.X ?? r.x),
+    y: Number(data.Location?.Y ?? r.y),
   };
-  if (s.Range && P(t, l ?? u) > s.Range) throw new b(message("core.magic.castMagic.8ec455055d"));
-  const h = () => e.map(t.map).actors.filter((m) => m.kind === "monster" && !m.dead && !m.friendly),
-    p = () => {
-      if (!l || l.dead || l.map !== t.map || l.friendly || l.kind !== "monster")
-        throw new b(message("core.magic.castMagic.ac7b618ae7"));
-      return l;
-    },
-    g = (m, M) => {
-      const k = [...t.equipment, ...t.inventory].find(
-        (w) =>
-          w &&
-          e.defs.get(w.id)?.Type === "Amulet" &&
-          e.defs.get(w.id)?.DreamType !== 17 &&
-          e.defs.get(w.id)?.Shape === m &&
-          w.count >= M,
+  if (d.Range && P(r, target ?? loc) > d.Range)
+    throw new b(message("core.magic.castMagic.8ec455055d"));
+  const enemies2 = () =>
+    g.map(r.map).actors.filter((a) => a.kind === "monster" && !a.dead && !a.friendly);
+  const requireEnemy = () => {
+    if (
+      !target ||
+      target.dead ||
+      target.map !== r.map ||
+      target.friendly ||
+      target.kind !== "monster"
+    )
+      throw new b(message("core.magic.castMagic.ac7b618ae7"));
+    return target;
+  };
+  const reagent = (shape, count) => {
+    const item = [...r.equipment, ...r.inventory].find(
+      (i) =>
+        i &&
+        g.defs.get(i.id)?.Type === "Amulet" &&
+        g.defs.get(i.id)?.DreamType !== 17 &&
+        g.defs.get(i.id)?.Shape === shape &&
+        i.count >= count,
+    );
+    if (!item)
+      throw new b(
+        shape === 0
+          ? message("core.magic.castMagic.e588610336")
+          : message("core.magic.castMagic.63a4d58a68"),
       );
-      if (!k)
-        throw new b(
-          message(m === 0 ? "core.magic.castMagic.e588610336" : "core.magic.castMagic.63a4d58a68"),
-        );
-      return () => {
-        k.count -= M;
-        for (const w of [t.equipment, t.inventory])
-          for (let D = 0; D < w.length; D++) w[D] === k && !k.count && (w[D] = null);
-      };
+    return () => {
+      item.count -= count;
+      for (const grid of [r.equipment, r.inventory])
+        for (let i = 0; i < grid.length; i++) if (grid[i] === item && !item.count) grid[i] = null;
     };
-  let y;
-  const f = (m) => magicDamage(s, r, z(t.stats, m, e.rng), e.rng);
-  switch (i) {
+  };
+  let action;
+  const power = (kind) => magicDamage(d, level, z(r.stats, kind, g.rng), g.rng);
+  switch (spell) {
     case "Mirroring":
-      y = () => {
-        (e.map(t.map).actors.some((m) => m.ai === 55 && m.master === t.id && !m.dead) ||
-          e.levelSkill(t, o),
-          e.schedule("magic", 500, t, t, 0, "None", i));
+      action = () => {
+        if (!g.map(r.map).actors.some((a) => a.ai === 55 && a.master === r.id && !a.dead))
+          g.levelSkill(r, s);
+        g.schedule("magic", 500, r, r, 0, "None", spell);
       };
       break;
     case "ElectricShock": {
-      const m = p();
-      y = () => {
-        const M = e.schedule("magic", 500, t, m, 0, "None", i);
-        M.level = r;
-      };
+      const enemy2 = requireEnemy();
+      action = () =>
+        skillAffixEach(g, r, spell, enemy2, (enemy2) => {
+          const e = g.schedule("magic", 500, r, enemy2, 0, "None", spell);
+          e.level = level;
+        });
       break;
     }
     case "CounterAttack":
-      Yt(e, t, i, !0);
+      Yt(g, r, spell, true);
       return;
     case "ShoulderDash":
-      y = () => {
-        const m = F.indexOf(a.Direction) >= 0 ? F.indexOf(a.Direction) : t.dir,
-          [M, k] = U[m],
-          w = e.rng.next(2) + r + 2;
-        let D,
-          E = 0;
-        for (let W = 0; W < w; W++) {
-          const j = {
-            ...t,
-            x: t.x + M,
-            y: t.y + k,
-          };
-          if (
-            e.safe(j) ||
-            (W === 0 &&
-              (D = h().find(
-                (A) => A.x === j.x && A.y === j.y && e.monsters.get(A.definition).Level < t.level,
-              )),
-            D && !Zt(e, t, D, m, 1)) ||
-            !e.walkable(t.map, j.x, j.y, t.id)
-          )
-            break;
-          ((t.x = j.x),
-            (t.y = j.y),
-            (t.dir = m),
-            E++,
-            e.emit("ObjectDash", {
-              ObjectID: t.id,
-              Direction: F[m],
-              Location: {
-                X: t.x,
-                Y: t.y,
-              },
-            }));
+      action = () => {
+        const dir2 = F.indexOf(data.Direction) >= 0 ? F.indexOf(data.Direction) : r.dir,
+          [dx, dy] = U[dir2],
+          length = g.rng.next(2) + level + 2;
+        let pushed,
+          moved = 0;
+        for (let i = 0; i < length; i++) {
+          const next = { ...r, x: r.x + dx, y: r.y + dy };
+          if (g.safe(next)) break;
+          if (i === 0)
+            pushed = enemies2().find(
+              (a) =>
+                a.x === next.x && a.y === next.y && g.monsters.get(a.definition).Level < r.level,
+            );
+          if (pushed && !Zt(g, r, pushed, dir2, 1)) break;
+          if (!g.walkable(r.map, next.x, next.y, r.id)) break;
+          r.x = next.x;
+          r.y = next.y;
+          r.dir = dir2;
+          moved++;
+          g.emit("ObjectDash", {
+            ObjectID: r.id,
+            Direction: F[dir2],
+            Location: { X: r.x, Y: r.y },
+          });
         }
-        (E && e.levelSkill(t, o),
-          E && D && e.damage(t, D, magicDamage(s, r, 0, e.rng), "None", i),
-          E || e.say(message("core.magic.castMagic.4033afec75")));
+        if (moved) g.levelSkill(r, s);
+        if (moved && pushed) g.damage(r, pushed, magicDamage(d, level, 0, g.rng), "None", spell);
+        if (!moved) g.say(message("core.magic.castMagic.4033afec75"));
       };
       break;
     case "Blizzard":
     case "MeteorStrike":
     case "PoisonCloud":
     case "HealingCircle": {
-      const m = l ?? u,
-        M = i === "PoisonCloud" ? g(0, 5) : () => {},
-        k = i === "PoisonCloud" ? g(1, 5) : () => {};
-      y = () => {
-        (M(), k());
-        const w = e.schedule(
+      const center = target ?? loc;
+      const consume = spell === "PoisonCloud" ? reagent(0, 5) : () => {},
+        poison = spell === "PoisonCloud" ? reagent(1, 5) : () => {};
+      action = () => {
+        consume();
+        poison();
+        const e = g.schedule(
           "magic",
-          i === "HealingCircle" ? 1700 : i === "PoisonCloud" ? 500 + P(t, m) * 50 : 500,
-          t,
-          t,
-          f(["PoisonCloud", "HealingCircle"].includes(i) ? "SC" : "MC"),
+          spell === "HealingCircle"
+            ? 1700
+            : spell === "PoisonCloud"
+              ? 500 + P(r, center) * 50
+              : 500,
+          r,
+          r,
+          power(["PoisonCloud", "HealingCircle"].includes(spell) ? "SC" : "MC"),
           "None",
-          i,
+          spell,
         );
-        ((w.location = {
-          x: m.x,
-          y: m.y,
-        }),
-          (w.level = r),
-          i === "PoisonCloud" &&
-            (w.effect = {
-              type: "Green",
-              duration: 12e3,
-              value: e.rng.next(t.stats.PoisonAttack || 0),
-              stats: {},
-            }),
-          ["Blizzard", "MeteorStrike"].includes(i) && (t.attackModes.channel = !0));
+        e.location = { x: center.x, y: center.y };
+        e.level = level;
+        if (spell === "PoisonCloud")
+          e.effect = {
+            type: "Green",
+            duration: 12e3,
+            value: g.rng.next(r.stats.PoisonAttack || 0),
+            stats: {},
+          };
+        if (["Blizzard", "MeteorStrike"].includes(spell)) r.attackModes.channel = true;
       };
       break;
     }
     case "Curse":
     case "Plague":
     case "TrapHexagon": {
-      const m = l ?? u,
-        M = g(0, 1);
+      const center = target ?? loc,
+        consume = reagent(0, 1);
       if (
-        i === "TrapHexagon" &&
-        !h().some((D) => P(D, m) <= 1 && e.monsters.get(D.definition).Level <= t.level + 2)
+        spell === "TrapHexagon" &&
+        !enemies2().some(
+          (a) =>
+            P(a, center) <= 1 + skillAreaBonus(r) &&
+            g.monsters.get(a.definition).Level <= r.level + 2,
+        )
       )
         throw new b(message("core.magic.castMagic.ea367d54b7"));
-      const k =
-          i === "Plague"
-            ? [...t.equipment, ...t.inventory].find(
-                (D) =>
-                  D &&
-                  e.defs.get(D.id)?.Type === "Amulet" &&
-                  e.defs.get(D.id)?.DreamType !== 17 &&
-                  [1, 2].includes(e.defs.get(D.id).Shape),
-              )
-            : void 0,
-        w = k ? g(e.defs.get(k.id).Shape, 1) : () => {};
-      y = () => {
-        if ((M(), w(), i === "Curse" && e.rng.next(10 - (r + 1) * 2) > 2)) return;
-        const D = e.schedule(
+      const powder =
+        spell === "Plague"
+          ? [...r.equipment, ...r.inventory].find(
+              (i) =>
+                i &&
+                g.defs.get(i.id)?.Type === "Amulet" &&
+                g.defs.get(i.id)?.DreamType !== 17 &&
+                [1, 2].includes(g.defs.get(i.id).Shape),
+            )
+          : void 0;
+      const poisonConsume = powder ? reagent(g.defs.get(powder.id).Shape, 1) : () => {};
+      action = () => {
+        consume();
+        poisonConsume();
+        if (spell === "Curse" && g.rng.next(10 - (level + 1) * 2) > 2) return;
+        const e = g.schedule(
           "magic",
-          i === "TrapHexagon" ? 500 : 500 + P(t, m) * 50,
-          t,
-          t,
-          i === "TrapHexagon" ? (r * 5 + 10) * 1e3 : f("SC"),
+          spell === "TrapHexagon" ? 500 : 500 + P(r, center) * 50,
+          r,
+          r,
+          spell === "TrapHexagon" ? (level * 5 + 10) * 1e3 : power("SC"),
           "None",
-          i,
+          spell,
         );
-        ((D.location = {
-          x: m.x,
-          y: m.y,
-        }),
-          (D.level = r),
-          k &&
-            (D.effect = {
-              type: e.defs.get(k.id).Shape === 1 ? "Green" : "Red",
-              duration: 0,
-              value: 0,
-              stats: {},
-            }));
+        e.location = { x: center.x, y: center.y };
+        e.level = level;
+        if (powder)
+          e.effect = {
+            type: g.defs.get(powder.id).Shape === 1 ? "Green" : "Red",
+            duration: 0,
+            value: 0,
+            stats: {},
+          };
       };
       break;
     }
     case "Hallucination": {
-      const m = p(),
-        M = g(0, 1);
-      y = () => {
-        M();
-        const k = e.schedule("magic", 500 + P(t, m) * 50, t, m, 0, "None", i);
-        k.level = r;
+      const enemy2 = requireEnemy(),
+        consume = reagent(0, 1);
+      action = () => {
+        consume();
+        return skillAffixEach(
+          g,
+          r,
+          spell,
+          enemy2,
+          (enemy2) => {
+            const e = g.schedule("magic", 500 + P(r, enemy2) * 50, r, enemy2, 0, "None", spell);
+            e.level = level;
+          },
+          (a) => P(r, a) <= 7,
+        );
       };
       break;
     }
@@ -8280,455 +8460,508 @@ function wt(e, t, a) {
     case "GreatFireBall":
     case "ThunderBolt":
     case "SoulFireBall": {
-      const m = p();
-      y = () => {
-        let M = f(i === "SoulFireBall" ? "SC" : "MC") * (i === "SoulFireBall" && r >= 4 ? 2 : 1);
-        i === "ThunderBolt" && e.monsters.get(m.definition)?.Undead && (M = Math.trunc(M * 1.5));
-        const k = e.schedule(
-          "hit",
-          i === "ThunderBolt" ? 500 : P(t, m) * 50 + 500,
-          t,
-          m,
-          M,
-          "MAC",
-          i,
-        );
-        k.location = {
-          x: m.x,
-          y: m.y,
-        };
-      };
+      const enemy2 = requireEnemy();
+      action = () =>
+        skillAffixEach(g, r, spell, enemy2, (enemy2) => {
+          let damage =
+            power(spell === "SoulFireBall" ? "SC" : "MC") *
+            (spell === "SoulFireBall" && level >= 4 ? 2 : 1);
+          if (spell === "ThunderBolt" && g.monsters.get(enemy2.definition)?.Undead)
+            damage = Math.trunc(damage * 1.5);
+          const e = g.schedule(
+            "hit",
+            spell === "ThunderBolt" ? 500 : P(r, enemy2) * 50 + 500,
+            r,
+            enemy2,
+            damage,
+            "MAC",
+            spell,
+          );
+          e.location = { x: enemy2.x, y: enemy2.y };
+        });
       break;
     }
     case "FlameDisruptor":
     case "FrostCrunch":
     case "Vampirism": {
-      const m = p();
-      y = () => {
-        let M = f("MC");
-        i === "FlameDisruptor" &&
-          !e.monsters.get(m.definition)?.Undead &&
-          (M = Math.trunc(M * 1.5));
-        const k = e.schedule(
-          "hit",
-          i === "FrostCrunch" ? 500 + P(t, m) * 50 : 500,
-          t,
-          m,
-          M,
-          "MAC",
-          i,
-        );
-        ((k.level = r),
-          i !== "Vampirism" &&
-            (k.location = {
-              x: m.x,
-              y: m.y,
-            }));
-      };
+      const enemy2 = requireEnemy();
+      action = () =>
+        skillAffixEach(g, r, spell, enemy2, (enemy2) => {
+          let damage = power("MC");
+          if (spell === "FlameDisruptor" && !g.monsters.get(enemy2.definition)?.Undead)
+            damage = Math.trunc(damage * 1.5);
+          const e = g.schedule(
+            "hit",
+            spell === "FrostCrunch" ? 500 + P(r, enemy2) * 50 : 500,
+            r,
+            enemy2,
+            damage,
+            "MAC",
+            spell,
+          );
+          e.level = level;
+          if (spell !== "Vampirism") e.location = { x: enemy2.x, y: enemy2.y };
+        });
       break;
     }
     case "TurnUndead": {
-      const m = p(),
-        M = e.monsters.get(m.definition);
-      if (!M.Undead) throw new b(message("core.magic.castMagic.4c5437b4ae"));
-      y = () => {
-        e.rng.next(2) + t.level - 1 <= M.Level ||
-        e.rng.next(100) >= ((r + 1) << 3) + t.level - M.Level + 15
-          ? (m.target = t.id)
-          : e.schedule("kill", 500, t, m, 0, "None", i);
-      };
+      const enemy2 = requireEnemy(),
+        def = g.monsters.get(enemy2.definition);
+      if (!def.Undead) throw new b(message("core.magic.castMagic.4c5437b4ae"));
+      action = () =>
+        skillAffixEach(
+          g,
+          r,
+          spell,
+          enemy2,
+          (enemy2) => {
+            const def = g.monsters.get(enemy2.definition);
+            if (
+              g.rng.next(2) + r.level - 1 <= def.Level ||
+              g.rng.next(100) >= ((level + 1) << 3) + r.level - def.Level + 15
+            )
+              enemy2.target = r.id;
+            else g.schedule("kill", 500, r, enemy2, 0, "None", spell);
+          },
+          (a) => !!g.monsters.get(a.definition)?.Undead,
+        );
       break;
     }
     case "Fury":
-      y = () =>
-        e.deferBuff(t, t, i, 6e4 + r * 1e4, 0, {
-          AttackSpeed: 4,
-        });
+      action = () => g.deferBuff(r, r, spell, 6e4 + level * 1e4, 0, { AttackSpeed: 4 });
       break;
     case "Repulsion":
     case "EnergyRepulsor":
-      y = () => {
-        let m = !1;
-        for (const M of h().filter((k) => P(k, t) <= 1)) {
-          const k = e.monsters.get(M.definition).Level;
-          k >= t.level ||
-            e.rng.next(20) >= 6 + r * 3 + t.level - k ||
-            (m = Zt(e, t, M, direction(t, M), 1 + Math.max(0, r - 1) + e.rng.next(2)) > 0 || m);
+      action = () => {
+        let result = false;
+        for (const enemy2 of enemies2().filter((a) => P(a, r) <= 1 + skillAreaBonus(r))) {
+          const enemyLevel = g.monsters.get(enemy2.definition).Level;
+          if (enemyLevel >= r.level || g.rng.next(20) >= 6 + level * 3 + r.level - enemyLevel)
+            continue;
+          result =
+            Zt(g, r, enemy2, direction(r, enemy2), 1 + Math.max(0, level - 1) + g.rng.next(2)) >
+              0 || result;
         }
-        m && e.levelSkill(t, o);
+        if (result) g.levelSkill(r, s);
       };
       break;
     case "LionRoar":
-      y = () => {
-        const m = e.schedule("magic", 500, t, t, 0, "None", i);
-        ((m.level = r),
-          (m.location = {
-            x: t.x,
-            y: t.y,
-          }));
+      action = () => {
+        const e = g.schedule("magic", 500, r, r, 0, "None", spell);
+        e.level = level;
+        e.location = { x: r.x, y: r.y };
       };
       break;
     case "Entrapment": {
-      const m = p();
-      y = () => {
-        const M = e.schedule("magic", 500, t, m, 0, "None", i);
-        M.level = r;
-      };
-      break;
-    }
-    case "Revelation": {
-      if (!l || l.dead || !["monster", "player"].includes(l.kind))
-        throw new b(message("core.magic.castMagic.3337a45d3e"));
-      const m = l;
-      y = () => {
-        const M = e.schedule(
-          "magic",
-          500,
-          t,
-          m,
-          z(t.stats, "SC", e.rng) + magicPower(s, r, e.rng),
-          "None",
-          i,
-        );
-        M.level = r;
-      };
-      break;
-    }
-    case "PetEnhancer": {
-      if (!l || l.dead || !l.friendly || l.kind !== "monster")
-        throw new b(message("core.magic.castMagic.b8a1fd496b"));
-      const m = l,
-        M = e.monsters.get(m.definition).Level;
-      y = () =>
-        e.deferBuff(t, m, i, (z(t.stats, "SC", e.rng) + magicPower(s, r, e.rng)) * 1e3, 0, {
-          MinDC: 2 + M * 2,
-          MaxDC: 2 + M * 2,
-          MinAC: 4 + M,
-          MaxAC: 4 + M,
+      const enemy2 = requireEnemy();
+      action = () =>
+        skillAffixEach(g, r, spell, enemy2, (enemy2) => {
+          const e = g.schedule("magic", 500, r, enemy2, 0, "None", spell);
+          e.level = level;
         });
       break;
     }
+    case "Revelation": {
+      if (!target || target.dead || !["monster", "player"].includes(target.kind))
+        throw new b(message("core.magic.castMagic.3337a45d3e"));
+      const recipient = target;
+      action = () =>
+        skillAffixEach(g, r, spell, recipient, (recipient) => {
+          const e = g.schedule(
+            "magic",
+            500,
+            r,
+            recipient,
+            z(r.stats, "SC", g.rng) + magicPower(d, level, g.rng),
+            "None",
+            spell,
+          );
+          e.level = level;
+        });
+      break;
+    }
+    case "PetEnhancer": {
+      if (!target || target.dead || !target.friendly || target.kind !== "monster")
+        throw new b(message("core.magic.castMagic.b8a1fd496b"));
+      const pet = target,
+        petLevel = g.monsters.get(pet.definition).Level;
+      action = () =>
+        skillAffixEach(
+          g,
+          r,
+          spell,
+          pet,
+          (pet) => {
+            const petLevel = g.monsters.get(pet.definition).Level;
+            return g.deferBuff(
+              r,
+              pet,
+              spell,
+              (z(r.stats, "SC", g.rng) + magicPower(d, level, g.rng)) * 1e3,
+              0,
+              {
+                MinDC: 2 + petLevel * 2,
+                MaxDC: 2 + petLevel * 2,
+                MinAC: 4 + petLevel,
+                MaxAC: 4 + petLevel,
+              },
+            );
+          },
+          (a) => a.kind === "monster" && a.friendly,
+        );
+      break;
+    }
     case "UltimateEnhancer": {
-      const m = l && !l.dead && ((l.friendly || sameParty(e, t, l)) || l.id === t.id) ? l : t,
-        M = g(0, 1);
-      y = () => {
-        M();
-        const k =
-          m.kind !== "player" || m.job === "Warrior"
-            ? "MaxDC"
-            : m.job === "Wizard"
-              ? "MaxMC"
-              : "MaxSC";
-        e.buff(m, i, (z(t.stats, "SC", e.rng) * 4 + (r + 1) * 50) * 1e3, 0, {
-          [k]: (t.stats.MaxSC || 0) >= 5 ? Math.min(8, Math.trunc(t.stats.MaxSC / 5)) : 1,
+      const ally = target && !target.dead && (target.friendly || sameParty(g, r, target) || target.id === r.id) ? target : r,
+        consume = reagent(0, 1);
+      action = () => {
+        consume();
+        return skillAffixEach(g, r, spell, ally, (ally) => {
+          const key =
+            ally.kind !== "player" || ally.job === "Warrior"
+              ? "MaxDC"
+              : ally.job === "Wizard"
+                ? "MaxMC"
+                : "MaxSC";
+          g.buff(ally, spell, (z(r.stats, "SC", g.rng) * 4 + (level + 1) * 50) * 1e3, 0, {
+            [key]: (r.stats.MaxSC || 0) >= 5 ? Math.min(8, Math.trunc(r.stats.MaxSC / 5)) : 1,
+          });
         });
       };
       break;
     }
     case "EnergyShield":
-      y = () => {
-        const m = Math.max(2, 10 - (Math.trunc((t.stats.Luck || 0) / 3) + r + 1)),
-          M = Se((z(t.stats, "SC", e.rng) / 4) * (r + 1) + s.PowerBase);
-        e.buff(t, i, (30 + 50 * r) * 1e3, 0, {
-          EnergyShieldPercent: Se(100 / m),
-          EnergyShieldHPGain: M,
+      action = () => {
+        const chance = Math.max(2, 10 - (Math.trunc((r.stats.Luck || 0) / 3) + level + 1));
+        const value = Se((z(r.stats, "SC", g.rng) / 4) * (level + 1) + d.PowerBase);
+        g.buff(r, spell, (30 + 50 * level) * 1e3, 0, {
+          EnergyShieldPercent: Se(100 / chance),
+          EnergyShieldHPGain: value,
         });
       };
       break;
     case "BladeAvalanche":
-      y = () => {
-        let m = z(t.stats, "DC", e.rng);
-        e.rng.next(100) <= 1 + (t.stats.Luck || 0) && (m *= 2);
-        const M = magicDamage(s, r, m, e.rng),
-          k = F.indexOf(a.Direction) >= 0 ? F.indexOf(a.Direction) : t.dir;
-        for (const w of [-1, 0, 1]) {
-          const D = U[(k + w + 8) % 8],
-            E = U[k];
-          for (let W = 0; W < 3; W++)
-            for (const j of h().filter(
-              (A) => A.x === t.x + D[0] + E[0] * W && A.y === t.y + D[1] + E[1] * W,
-            ))
-              e.damage(t, j, W <= 1 ? M : Math.trunc(M * 0.6), "MAC", i);
+      action = () => {
+        let raw = z(r.stats, "DC", g.rng);
+        if (g.rng.next(100) <= 1 + (r.stats.Luck || 0)) raw *= 2;
+        const damage = magicDamage(d, level, raw, g.rng),
+          dir2 = F.indexOf(data.Direction) >= 0 ? F.indexOf(data.Direction) : r.dir;
+        const struck = new Set(),
+          bonus = skillAreaBonus(r);
+        for (const offset of [-1, 0, 1]) {
+          const side = U[(dir2 + offset + 8) % 8],
+            forward = U[dir2];
+          for (let j = 0; j < 3 + bonus; j++)
+            for (const enemy2 of enemies2().filter((a) =>
+              bonus
+                ? !struck.has(a.id) &&
+                  skillTileDistance(a, {
+                    x: r.x + side[0] + forward[0] * j,
+                    y: r.y + side[1] + forward[1] * j,
+                  }) <= bonus &&
+                  (a.x - r.x) * forward[0] + (a.y - r.y) * forward[1] > 0
+                : a.x === r.x + side[0] + forward[0] * j && a.y === r.y + side[1] + forward[1] * j,
+            )) {
+              struck.add(enemy2.id);
+              g.damage(r, enemy2, j <= 1 ? damage : Math.trunc(damage * 0.6), "MAC", spell);
+            }
         }
       };
       break;
     case "Healing": {
-      const m = l && !l.dead && (l.id === t.id || (l.friendly || sameParty(e, t, l))) ? l : t;
-      ((l = m),
-        (y = () =>
-          e.schedule(
-            "heal",
-            500,
-            t,
-            m,
-            magicDamage(s, r, z(t.stats, "SC", e.rng) * 2, e.rng) + t.level,
-            "None",
-            i,
-          )));
+      const ally = target && !target.dead && (target.id === r.id || target.friendly || sameParty(g, r, target)) ? target : r;
+      target = ally;
+      action = () =>
+        skillAffixEach(
+          g,
+          r,
+          spell,
+          ally,
+          (ally) =>
+            g.schedule(
+              "heal",
+              500,
+              r,
+              ally,
+              magicDamage(d, level, z(r.stats, "SC", g.rng) * 2, g.rng) + r.level,
+              "None",
+              spell,
+            ),
+          (a) => a.hp < a.maxHP,
+        );
       break;
     }
     case "MagicShield":
-      y = () => {
-        if (t.buffs.some((M) => M.type === "MagicShield")) return;
-        const m = Se(
-          ((z(t.stats, "MC", e.rng) + 15) / 4) * (r + 1) +
-            (s.PowerBonus > 0 ? e.rng.next(s.PowerBase + s.PowerBonus, s.PowerBase) : s.PowerBase),
+      action = () => {
+        if (r.buffs.some((b) => b.type === "MagicShield")) return;
+        const duration = Se(
+          ((z(r.stats, "MC", g.rng) + 15) / 4) * (level + 1) +
+            (d.PowerBonus > 0 ? g.rng.next(d.PowerBase + d.PowerBonus, d.PowerBase) : d.PowerBase),
         );
-        e.deferBuff(t, t, i, m * 1e3, r);
+        g.deferBuff(r, r, spell, duration * 1e3, level);
       };
       break;
     case "ProtectionField":
-      y = () => {
-        const m = Se((t.stats.MaxAC || 0) * (0.2 + 0.03 * r));
-        e.buff(t, i, (45 + 15 * r) * 1e3, 0, {
-          MinAC: m,
-          MaxAC: m,
-        });
+      action = () => {
+        const n = Se((r.stats.MaxAC || 0) * (0.2 + 0.03 * level));
+        g.buff(r, spell, (45 + 15 * level) * 1e3, 0, { MinAC: n, MaxAC: n });
       };
       break;
     case "Rage":
-      y = () => {
-        const m = Se((t.stats.MaxDC || 0) * (0.12 + 0.03 * r));
-        e.buff(t, i, (18 + 6 * r) * 1e3, 0, {
-          MinDC: m,
-          MaxDC: m,
-        });
+      action = () => {
+        const n = Se((r.stats.MaxDC || 0) * (0.12 + 0.03 * level));
+        g.buff(r, spell, (18 + 6 * level) * 1e3, 0, { MinDC: n, MaxDC: n });
       };
       break;
     case "MagicBooster":
-      y = () =>
-        e.deferBuff(t, t, i, 6e4, 0, {
-          MinMC: 6 + r * 6,
-          MaxMC: 6 + r * 6,
-          ManaPenaltyPercent: 6 + r,
+      action = () =>
+        g.deferBuff(r, r, spell, 6e4, 0, {
+          MinMC: 6 + level * 6,
+          MaxMC: 6 + level * 6,
+          ManaPenaltyPercent: 6 + level,
         });
       break;
     case "Purification": {
-      const m = l && (l.id === t.id || (l.friendly || sameParty(e, t, l))) ? l : t;
-      y = () => {
-        const M = e.schedule("magic", 500, t, m, 0, "None", i);
-        M.level = r;
-      };
+      const ally = target && (target.id === r.id || target.friendly || sameParty(g, r, target)) ? target : r;
+      action = () =>
+        skillAffixEach(g, r, spell, ally, (ally) => {
+          const e = g.schedule("magic", 500, r, ally, 0, "None", spell);
+          e.level = level;
+        });
       break;
     }
     case "Hiding": {
-      const m = g(0, 1);
-      y = () => {
-        (m(), e.deferBuff(t, t, "Hiding", (z(t.stats, "SC", e.rng) + (r + 1) * 5) * 1e3));
+      const consume = reagent(0, 1);
+      action = () => {
+        consume();
+        g.deferBuff(r, r, "Hiding", (z(r.stats, "SC", g.rng) + (level + 1) * 5) * 1e3);
       };
       break;
     }
     case "Poisoning": {
-      const targets = h().filter((m) => targetableMonster(m) && P(t, m) <= (s.Range || 7)),
-        M = [...t.equipment, ...t.inventory].find(
-          (w) =>
-            w &&
-            e.defs.get(w.id)?.Type === "Amulet" &&
-            e.defs.get(w.id)?.DreamType !== 17 &&
-            [1, 2].includes(e.defs.get(w.id).Shape),
+      const targets = enemies2().filter(
+          (a) => targetableMonster(a) && P(r, a) <= (d.Range || 7) + skillAreaBonus(r),
         ),
-        k = M ? e.defs.get(M.id).Shape : 1;
-      y = () => {
-        const w = f("SC");
-        for (const m of targets) e.deferBuff(
-          t,
-          m,
-          k === 1 ? "Green" : "Red",
-          (w * 2 + (r + 1) * 7) * 2e3,
-          Math.trunc(w / 15) + r + 1 + e.rng.next(t.stats.PoisonAttack || 0),
-          {},
-          500,
-          2e3,
-          i,
+        poison = [...r.equipment, ...r.inventory].find(
+          (i) =>
+            i &&
+            g.defs.get(i.id)?.Type === "Amulet" &&
+            g.defs.get(i.id)?.DreamType !== 17 &&
+            [1, 2].includes(g.defs.get(i.id).Shape),
         );
+      const shape = poison ? g.defs.get(poison.id).Shape : 1;
+      action = () => {
+        const n = power("SC");
+        for (const enemy2 of targets)
+          g.deferBuff(
+            r,
+            enemy2,
+            shape === 1 ? "Green" : "Red",
+            (n * 2 + (level + 1) * 7) * 2e3,
+            Math.trunc(n / 15) + level + 1 + g.rng.next(r.stats.PoisonAttack || 0),
+            {},
+            500,
+            2e3,
+            spell,
+          );
       };
       break;
     }
     case "SummonSkeleton":
     case "SummonShinsu":
     case "SummonHolyDeva": {
-      const m =
-          e.rules.monsterSettings[
-            i === "SummonSkeleton"
-              ? "SkeletonName"
-              : i === "SummonShinsu"
-                ? "ShinsuName"
-                : "AngelName"
-          ],
-        M = Object.values(e.maps)
-          .flatMap((w) => w.actors)
-          .find((w) => w.master === t.id && w.name === m && !w.dead),
-        k = M ? () => {} : g(0, i === "SummonSkeleton" ? 1 : i === "SummonShinsu" ? 5 : 2);
-      y = () => {
-        (M || e.levelSkill(t, o), k());
-        const w = e.schedule(
+      const name =
+        g.rules.monsterSettings[
+          spell === "SummonSkeleton"
+            ? "SkeletonName"
+            : spell === "SummonShinsu"
+              ? "ShinsuName"
+              : "AngelName"
+        ];
+      const existing = Object.values(g.maps)
+        .flatMap((m) => m.actors)
+        .find((a) => a.master === r.id && a.name === name && !a.dead);
+      const consume = existing
+        ? () => {}
+        : reagent(0, spell === "SummonSkeleton" ? 1 : spell === "SummonShinsu" ? 5 : 2);
+      action = () => {
+        if (!existing) g.levelSkill(r, s);
+        consume();
+        const e = g.schedule(
           "magic",
-          !M && i === "SummonHolyDeva" ? 1500 : 500,
-          t,
-          t,
+          !existing && spell === "SummonHolyDeva" ? 1500 : 500,
+          r,
+          r,
           0,
           "None",
-          i,
+          spell,
         );
-        w.level = r;
+        e.level = level;
       };
       break;
     }
     case "FireBang":
     case "IceStorm": {
-      const m = l ?? u;
-      y = () => {
-        const M = f("MC");
-        for (const k of h().filter((w) => P(w, m) <= 1)) e.schedule("hit", 500, t, k, M, "MAC", i);
+      const center = target ?? loc;
+      action = () => {
+        const damage = power("MC");
+        for (const a of enemies2().filter((a2) => P(a2, center) <= 1 + skillAreaBonus(r)))
+          g.schedule("hit", 500, r, a, damage, "MAC", spell);
       };
       break;
     }
     case "HellFire":
     case "Lightning": {
-      y = () => {
-        const m = f("MC"),
-          M = i === "HellFire" ? 4 : 8,
-          k = Number.isInteger(F.indexOf(a.Direction)) ? F.indexOf(a.Direction) : t.dir;
-        for (const w of h()) {
-          const D = (direction(t, w) - k + 8) % 8;
-          P(t, w) <= M &&
-            (D === 0 || (i === "HellFire" && r === 3 && [1, 7].includes(D))) &&
-            e.schedule("hit", 500, t, w, m, "MAC", i);
+      action = () => {
+        const damage = power("MC"),
+          range = spell === "HellFire" ? 4 : 8,
+          dd = Number.isInteger(F.indexOf(data.Direction)) ? F.indexOf(data.Direction) : r.dir;
+        for (const a of enemies2()) {
+          const delta = (direction(r, a) - dd + 8) % 8;
+          if (
+            (P(r, a) <= range &&
+              (delta === 0 || (spell === "HellFire" && level === 3 && [1, 7].includes(delta)))) ||
+            (skillAreaBonus(r) > 0 && skillLineContains(r, a, U[dd < 0 ? r.dir : dd], range))
+          )
+            g.schedule("hit", 500, r, a, damage, "MAC", spell);
         }
       };
       break;
     }
     case "ThunderStorm":
     case "FlameField": {
-      y = () => {
-        const m = f("MC");
-        for (const M of h().filter((k) => P(k, t) <= 2))
-          e.schedule(
+      action = () => {
+        const damage = power("MC");
+        for (const a of enemies2().filter((a2) => P(a2, r) <= 2 + skillAreaBonus(r)))
+          g.schedule(
             "hit",
             500,
-            t,
-            M,
-            i === "ThunderStorm" && !e.monsters.get(M.definition)?.Undead ? Math.trunc(m / 10) : m,
+            r,
+            a,
+            spell === "ThunderStorm" && !g.monsters.get(a.definition)?.Undead
+              ? Math.trunc(damage / 10)
+              : damage,
             "MAC",
-            i,
+            spell,
           );
       };
       break;
     }
     case "SoulShield":
     case "BlessedArmour": {
-      const m = g(0, 1),
-        M = l ?? u;
-      y = () => {
-        m();
-        const k = z(t.stats, "SC", e.rng) * 4 + (r + 1) * 50;
-        for (const w of partyAllies(e, t).filter(
-          (D) => P(D, M) <= 3,
+      const consume = reagent(0, 1),
+        center = target ?? loc;
+      action = () => {
+        consume();
+        const duration = z(r.stats, "SC", g.rng) * 4 + (level + 1) * 50;
+        for (const ally of partyAllies(g, r).filter(
+          (a) => P(a, center) <= 3 + skillAreaBonus(r),
         )) {
-          const D = w.kind === "player" ? w.level : e.monsters.get(w.definition).Level;
-          e.deferBuff(
-            t,
-            w,
-            i,
-            k * 1e3,
+          const lev = ally.kind === "player" ? ally.level : g.monsters.get(ally.definition).Level;
+          g.deferBuff(
+            r,
+            ally,
+            spell,
+            duration * 1e3,
             0,
             {
-              [i === "SoulShield" ? "MaxMAC" : "MaxAC"]: Math.trunc(D / 7) + 4,
+              [spell === "SoulShield" ? "MaxMAC" : "MaxAC"]: Math.trunc(lev / 7) + 4,
             },
-            P(t, M) * 50 + 500,
+            P(r, center) * 50 + 500,
           );
         }
       };
       break;
     }
     case "MassHealing": {
-      const m = l ?? u;
-      y = () => {
-        const M = f("SC");
-        for (const k of partyAllies(e, t).filter(
-          (w) => P(w, m) <= 1,
+      const center = target ?? loc;
+      action = () => {
+        const value = power("SC");
+        for (const ally of partyAllies(g, r).filter(
+          (a) => P(a, center) <= 1 + skillAreaBonus(r),
         ))
-          e.schedule("heal", 500, t, k, M, "None", i);
+          g.schedule("heal", 500, r, ally, value, "None", spell);
       };
       break;
     }
     case "MassHiding": {
-      g(0, 1);
-      const m = l ?? u;
-      y = () => {
-        const M = Math.trunc(z(t.stats, "SC", e.rng) / 2) + (r + 1) * 2;
-        for (const k of partyAllies(e, t).filter(
-          (w) => P(w, m) <= 1,
+      reagent(0, 1);
+      const center = target ?? loc;
+      action = () => {
+        const duration = Math.trunc(z(r.stats, "SC", g.rng) / 2) + (level + 1) * 2;
+        for (const ally of partyAllies(g, r).filter(
+          (a) => P(a, center) <= 1 + skillAreaBonus(r),
         ))
-          e.deferBuff(t, k, "Hiding", M * 1e3, 0, {}, P(t, m) * 50 + 500);
+          g.deferBuff(r, ally, "Hiding", duration * 1e3, 0, {}, P(r, center) * 50 + 500);
       };
       break;
     }
     case "Blink":
-      if (!e.walkable(t.map, u.x, u.y, t.id))
+      if (!g.walkable(r.map, loc.x, loc.y, r.id))
         throw new b(message("core.magic.castMagic.758eaa2d29"));
-      y = () => {
-        const m = e.schedule("magic", 200, t, t, 0, "None", i);
-        ((m.level = r),
-          (m.location = {
-            ...u,
-          }));
+      action = () => {
+        const e = g.schedule("magic", 200, r, r, 0, "None", spell);
+        e.level = level;
+        e.location = { ...loc };
       };
       break;
     case "Teleport":
-      if (!e.geometry.has(e.rules.world.maps.find((m) => m.start).id))
+      if (!g.geometry.has(g.rules.world.maps.find((m) => m.start).id))
         throw new b(message("core.magic.castMagic.be0f3f005d"));
-      y = () => {
-        const m = e.schedule("magic", 200, t, t, 0, "None", i);
-        m.level = r;
+      action = () => {
+        const e = g.schedule("magic", 200, r, r, 0, "None", spell);
+        e.level = level;
       };
       break;
     case "FireWall": {
-      const m = l ?? u;
-      y = () => {
-        const M = e.schedule("magic", 500, t, t, f("MC"), "None", i);
-        ((M.level = r),
-          (M.location = {
-            x: m.x,
-            y: m.y,
-          }));
+      const center = target ?? loc;
+      action = () => {
+        const e = g.schedule("magic", 500, r, r, power("MC"), "None", spell);
+        e.level = level;
+        e.location = { x: center.x, y: center.y };
       };
       break;
     }
     default:
       throw new b(message("core.magic.castMagic.26a8666f16"));
   }
-  const v = e.nextOrder;
-  if ((y(), ni.has(i))) for (const m of e.events.filter((M) => M.order >= v)) m.trainSpell = i;
-  ((t.mp -= c),
-    (t.actionAt = e.time + 600),
-    (t.attackAt = e.time + 600),
-    (t.spellAt = e.time + (i === "FlameField" ? 2500 : 1800)),
-    (t.regenAt = e.time + 1e4),
-    (o.CastTime = e.time + s.DelayBase - r * s.DelayReduction));
-  const x = F.indexOf(a.Direction);
-  (x >= 0 && (t.dir = x),
-    !ni.has(i) &&
-      ![
-        "Repulsion",
-        "EnergyRepulsor",
-        "ShoulderDash",
-        "SummonSkeleton",
-        "SummonShinsu",
-        "SummonHolyDeva",
-        "Mirroring",
-      ].includes(i) &&
-      e.levelSkill(t, o),
-    e.emit("Magic", {
-      ObjectID: t.id,
-      Spell: i,
-      Cast: !0,
-      Direction: F[t.dir],
-      Target: l ?? u,
-      TargetID: l?.id || 0,
-    }));
+  const firstEvent = g.nextOrder;
+  action();
+  if (ni.has(spell))
+    for (const e of g.events.filter((e2) => e2.order >= firstEvent && !e2.affixRepeat))
+      e.trainSpell = spell;
+  r.mp -= cost;
+  r.actionAt = g.time + 600;
+  r.attackAt = g.time + 600;
+  r.spellAt = g.time + (spell === "FlameField" ? 2500 : 1800);
+  r.regenAt = g.time + 1e4;
+  s.CastTime = g.time + d.DelayBase - level * d.DelayReduction;
+  const dir = F.indexOf(data.Direction);
+  if (dir >= 0) r.dir = dir;
+  if (
+    !ni.has(spell) &&
+    ![
+      "Repulsion",
+      "EnergyRepulsor",
+      "ShoulderDash",
+      "SummonSkeleton",
+      "SummonShinsu",
+      "SummonHolyDeva",
+      "Mirroring",
+    ].includes(spell)
+  )
+    g.levelSkill(r, s);
+  g.emit("Magic", {
+    ObjectID: r.id,
+    Spell: spell,
+    Cast: true,
+    Direction: F[r.dir],
+    Target: target ?? loc,
+    TargetID: target?.id || 0,
+    AreaBonus: skillAreaBonus(r),
+    AreaBaseRadius: skillAreaVisualBase(g, r, spell),
+  });
 }
-
 
 var oi = ["FlameDisruptor", "ThunderBolt", "GreatFireBall", "FireBall"];
 function ri(e) {
@@ -8821,7 +9054,13 @@ function Ys(e, t, a) {
   return t.mp < n ? !1 : (Yt(e, t, a, !0), !0);
 }
 function Zs(e, t, a) {
-  if (t.job !== "Warrior" || e.safe(t) || t.assist?.autoBattle?.enabled || ea.some(([, i]) => i === a)) return a;
+  if (
+    t.job !== "Warrior" ||
+    e.safe(t) ||
+    t.assist?.autoBattle?.enabled ||
+    ea.some(([, i]) => i === a)
+  )
+    return a;
   for (const [i, n] of ea) if (t.attackModes[i] && autoBattleBound(e.skill(t, n))) return n;
   for (const [i, n] of ea) if (t.assist?.[i] && Ys(e, t, n) && t.attackModes[i]) return n;
   return a;
@@ -8909,7 +9148,10 @@ function eo(e, t) {
       ),
       n.length)
     ) {
-      const s = a.autoMagicSpell === "auto" ? oi.find((r) => autoBattleBound(e.skill(t, r))) : a.autoMagicSpell,
+      const s =
+          a.autoMagicSpell === "auto"
+            ? oi.find((r) => autoBattleBound(e.skill(t, r)))
+            : a.autoMagicSpell,
         o = s ? e.skill(t, s) : void 0;
       if (autoBattleBound(o) && e.time >= o.s.CastTime && t.mp >= le(o.d, o.level, t.stats)) {
         const r = n.find((c) => P(t, c) <= o.d.Range && canReachDreamSpell(e, t, o.d.Spell, c));
@@ -8929,119 +9171,140 @@ function eo(e, t) {
     }
   }
 }
-function di(e, t, a, i, n) {
-  if (!e.rules.skills.some((m) => m.DreamSkill)) return !1;
-  a && (i = Zs(e, t, i));
-  let s = e.skill(t, i);
-  if (i !== "None" && !s?.d.DreamSkill) return !1;
-  const o = pt(t.level, t.stats, !0);
-  ((t.dir = direction(t, n || a)),
-    (t.attackAt = e.time + o),
-    (t.actionAt = e.time + Math.min(550, o)),
-    (t.regenAt = e.time + 1e4));
-  const r = L(e, t, "DC"),
-    c = e
-      .map(t.map)
+function di(g, r, target, spell, aim) {
+  if (!g.rules.skills.some((d) => d.DreamSkill)) return false;
+  if (target) spell = Zs(g, r, spell);
+  let chosen = g.skill(r, spell);
+  if (spell !== "None" && !chosen?.d.DreamSkill) return false;
+  const interval = pt(r.level, r.stats, true);
+  r.dir = direction(r, aim || target);
+  r.attackAt = g.time + interval;
+  r.actionAt = g.time + Math.min(550, interval);
+  r.regenAt = g.time + 1e4;
+  const raw = L(g, r, "DC"),
+    all = g
+      .map(r.map)
       .actors.filter(
-        (m) =>
-          m.kind === "monster" &&
-          !m.friendly &&
-          !m.dead &&
-          m.special?.visible !== !1 &&
-          !m.special?.stoned,
-      ),
-    l = i[0].toLowerCase() + i.slice(1);
-  (i === "Slaying" ||
-    (["FlamingSword", "BlazingSword", "HalfMoon", "WhirlwindSlash", "Thrusting"].includes(i) &&
-      !t.attackModes[l])) &&
-    (i = "None");
-  const u = (m, M, k = "AC", w = i) =>
-    m ? e.schedule("hit", 350, t, m, Math.trunc(M), k, w) : void 0;
-  let h = !1,
-    p = i;
-  if (s && ["HalfMoon", "WhirlwindSlash"].includes(i)) {
-    const m = le(s.d, s.level, t.stats);
-    t.mp < m ? (i = "None") : (t.mp -= m);
-  }
-  if (s && ["FlamingSword", "BlazingSword"].includes(i)) {
-    const m = Math.trunc(Math.fround(r * Math.fround(dreamCoefficient(s.d, s.level))));
-    if ((u(a, m), (t.attackModes[l] = !1), (h = !0), i === "BlazingSword"))
-      for (const M of c) {
-        const k = P(t, M);
-        M !== a &&
-          direction(t, M) === t.dir &&
-          k >= 2 &&
-          k <= 5 &&
-          u(M, Math.trunc(Math.fround(m * Math.fround(1 - (k - 1) * 0.1))));
-      }
-  } else if (s && ["HalfMoon", "WhirlwindSlash"].includes(i)) {
-    for (const m of c) {
-      const M = (direction(t, m) - t.dir + 8) % 8;
-      if (P(t, m) !== 1 || (i === "HalfMoon" && ![7, 0, 1, 2, 3].includes(M))) continue;
-      const k = u(
-        m,
-        m === a ? r : Math.trunc(Math.fround(r * Math.fround(dreamCoefficient(s.d, s.level)))),
-        m === a ? "AC" : "ACNoArmor",
+        (a) =>
+          a.kind === "monster" &&
+          !a.friendly &&
+          !a.dead &&
+          a.special?.visible !== false &&
+          !a.special?.stoned,
       );
-      k &&
-        i === "WhirlwindSlash" &&
-        m !== a &&
-        e.monsters.get(m.definition).Level <= t.level &&
-        e.rng.next(100) < Math.min(100, s.level * 2) &&
-        (k.effect = {
+  const key = spell[0].toLowerCase() + spell.slice(1);
+  if (
+    spell === "Slaying" ||
+    (["FlamingSword", "BlazingSword", "HalfMoon", "WhirlwindSlash", "Thrusting"].includes(spell) &&
+      !r.attackModes[key])
+  )
+    spell = "None";
+  const send = (a, value, defence = "AC", sp = spell) =>
+    a ? g.schedule("hit", 350, r, a, Math.trunc(value), defence, sp) : void 0;
+  let processed = false,
+    shown = spell;
+  if (chosen && ["HalfMoon", "WhirlwindSlash"].includes(spell)) {
+    const cost = le(chosen.d, chosen.level, r.stats);
+    if (r.mp < cost) spell = "None";
+    else r.mp -= cost;
+  }
+  if (chosen && ["FlamingSword", "BlazingSword"].includes(spell)) {
+    const damage = Math.trunc(
+      Math.fround(raw * Math.fround(dreamCoefficient(chosen.d, chosen.level))),
+    );
+    send(target, damage);
+    r.attackModes[key] = false;
+    processed = true;
+    if (spell === "BlazingSword")
+      for (const a of all) {
+        const dist = P(r, a);
+        if (a !== target && skillLineContains(r, a, U[r.dir], 5, 2, true))
+          send(a, Math.trunc(Math.fround(damage * Math.fround(1 - (dist - 1) * 0.1))));
+      }
+  } else if (chosen && ["HalfMoon", "WhirlwindSlash"].includes(spell)) {
+    for (const a of all) {
+      const delta = (direction(r, a) - r.dir + 8) % 8;
+      if (
+        P(r, a) < 1 ||
+        P(r, a) > 1 + skillAreaBonus(r) ||
+        (spell === "HalfMoon" && ![7, 0, 1, 2, 3].includes(delta))
+      )
+        continue;
+      const e = send(
+        a,
+        a === target
+          ? raw
+          : Math.trunc(Math.fround(raw * Math.fround(dreamCoefficient(chosen.d, chosen.level)))),
+        a === target ? "AC" : "ACNoArmor",
+      );
+      if (
+        e &&
+        spell === "WhirlwindSlash" &&
+        a !== target &&
+        g.monsters.get(a.definition).Level <= r.level &&
+        g.rng.next(100) < Math.min(100, chosen.level * 2)
+      )
+        e.effect = {
           type: "NativeWhirlwindStun",
-          duration: 1800 + e.rng.next(Math.max(1, s.level * 100)),
+          duration: 1800 + g.rng.next(Math.max(1, chosen.level * 100)),
           value: 0,
           stats: {},
-        });
+        };
     }
-    h = !0;
+    processed = true;
   }
-  const g = e.skill(t, "Slaying"),
-    y = e.skill(t, "SkyCleaver"),
-    f = g ? 20 : 0,
-    v = y ? Math.min(20, 6 + 2 * y.level) : 0,
-    x = f + v > 0 ? e.rng.next(100) : 100;
-  if (g && x < f)
-    (u(a, Math.trunc(((t.stats.MaxDC || 0) * (14 + g.level)) / 10), "AC", "Slaying"),
-      ["FlamingSword", "BlazingSword"].includes(i) || (p = "Slaying"),
-      (h = !0));
-  else if (y && x < f + v) {
-    const m = Math.trunc(Math.fround(L(e, t, "DC") * Math.fround(dreamCoefficient(y.d, y.level))));
-    for (const M of c) {
-      const k = P(t, M);
-      direction(t, M) === t.dir &&
-        k >= 1 &&
-        k <= 3 &&
-        u(M, Math.trunc(Math.fround(m * Math.fround(1 - (k - 1) * 0.1))), "AC", "SkyCleaver");
+  const slaying = g.skill(r, "Slaying"),
+    cleave = g.skill(r, "SkyCleaver");
+  const slayChance = slaying ? 20 : 0,
+    cleaveChance = cleave ? Math.min(20, 6 + 2 * cleave.level) : 0;
+  const proc = slayChance + cleaveChance > 0 ? g.rng.next(100) : 100;
+  if (slaying && proc < slayChance) {
+    send(target, Math.trunc(((r.stats.MaxDC || 0) * (14 + slaying.level)) / 10), "AC", "Slaying");
+    if (!["FlamingSword", "BlazingSword"].includes(spell)) shown = "Slaying";
+    processed = true;
+  } else if (cleave && proc < slayChance + cleaveChance) {
+    const damage = Math.trunc(
+      Math.fround(L(g, r, "DC") * Math.fround(dreamCoefficient(cleave.d, cleave.level))),
+    );
+    for (const a of all) {
+      const dist = P(r, a);
+      if (skillLineContains(r, a, U[r.dir], 3, 1, true))
+        send(
+          a,
+          Math.trunc(Math.fround(damage * Math.fround(1 - (dist - 1) * 0.1))),
+          "AC",
+          "SkyCleaver",
+        );
     }
-    (["FlamingSword", "BlazingSword"].includes(i) || (p = "SkyCleaver"), (h = !0));
+    if (!["FlamingSword", "BlazingSword"].includes(spell)) shown = "SkyCleaver";
+    processed = true;
   }
-  if (!h && (u(a, r, "AC", "None"), s && i === "Thrusting")) {
-    const m = le(s.d, s.level, t.stats);
-    if (t.mp >= m) {
-      t.mp -= m;
-      const [M, k] = U[t.dir];
-      for (const w of c)
-        w.x === t.x + M * 2 &&
-          w.y === t.y + k * 2 &&
-          u(
-            w,
-            Math.trunc(Math.fround(r * Math.fround(dreamCoefficient(s.d, s.level)))),
-            "ACNoArmor",
-            "Thrusting",
-          );
+  if (!processed) {
+    send(target, raw, "AC", "None");
+    if (chosen && spell === "Thrusting") {
+      const cost = le(chosen.d, chosen.level, r.stats);
+      if (r.mp >= cost) {
+        r.mp -= cost;
+        const [dx, dy] = U[r.dir];
+        for (const a of all)
+          if (a !== target && skillLineContains(r, a, [dx, dy], 2, 2))
+            send(
+              a,
+              Math.trunc(Math.fround(raw * Math.fround(dreamCoefficient(chosen.d, chosen.level)))),
+              "ACNoArmor",
+              "Thrusting",
+            );
+      }
     }
   }
-  return (
-    (t.attackModes.slaying = !1),
-    e.emit("ObjectAttack", {
-      ObjectID: t.id,
-      Direction: F[t.dir],
-      Spell: p,
-    }),
-    !0
-  );
+  r.attackModes.slaying = false;
+  g.emit("ObjectAttack", {
+    ObjectID: r.id,
+    Direction: F[r.dir],
+    Spell: shown,
+    AreaBonus: skillAreaBonus(r),
+  });
+  return true;
 }
 function moonSpiritAttackPower(e, t, a) {
   if (!t.special?.dreamPet || e.monsters.get(t.definition)?.DreamOriginalId !== 144) return a;
@@ -9487,7 +9750,6 @@ function fo(e, t, a) {
   return !0;
 }
 
-
 function hi(e, t, a) {
   if (
     !t.friendly ||
@@ -9853,85 +10115,107 @@ function go(e, t) {
       Direction: F[t.dir],
     }));
 }
-function xi(e, t, a) {
-  const i = a.spell,
-    n = a.level || 0,
-    s = !!e.skill(t, i)?.d.DreamSkill,
-    o = a.location,
-    r = i === "FireWall",
-    c = i === "Blizzard" || i === "MeteorStrike" || i === "DragonFlame",
-    l = c ? 2 : 1,
-    u =
-      a.durationMs ??
-      (s && r
-        ? Math.min((L(e, t, "MC") + 3 * n) * 500, [0, 8e3, 12e3, 15e3, 18e3, 21e3, 24e3][n] ?? 25e3)
-        : s && i === "PoisonCloud"
-          ? 3e3 + L(e, t, "SC") * 100
-          : i === "DragonFlame"
-            ? 3e3
-            : r
-              ? (10 + Math.trunc(a.damage / 2)) * 1e3
-              : c
-                ? 3e3
-                : i === "PoisonCloud"
-                  ? 6e3
-                  : 1e4 + n * 5e3),
-    h = i === "DragonFlame" ? 1e3 : r ? (s ? 1e3 : 2e3) : c ? 440 : i === "PoisonCloud" ? 1e3 : 400,
-    p = e.geometry.get(t.map);
-  let g = !0;
-  for (let y = o.y - l; y <= o.y + l; y++)
-    for (let f = o.x - l; f <= o.x + l; f++) {
+function xi(g, r, e) {
+  const spell = e.spell,
+    level = e.level || 0,
+    native = !!g.skill(r, spell)?.d.DreamSkill,
+    center = e.location;
+  const fire = spell === "FireWall",
+    large = spell === "Blizzard" || spell === "MeteorStrike" || spell === "DragonFlame",
+    bonus = e.areaBonus ?? skillAreaBonus(r),
+    radius = (large ? 2 : 1) + bonus;
+  const duration =
+    e.durationMs ??
+    (native && fire
+      ? Math.min(
+          (L(g, r, "MC") + 3 * level) * 500,
+          [0, 8e3, 12e3, 15e3, 18e3, 21e3, 24e3][level] ?? 25e3,
+        )
+      : native && spell === "PoisonCloud"
+        ? 3e3 + L(g, r, "SC") * 100
+        : spell === "DragonFlame"
+          ? 3e3
+          : fire
+            ? (10 + Math.trunc(e.damage / 2)) * 1e3
+            : large
+              ? 3e3
+              : spell === "PoisonCloud"
+                ? 6e3
+                : 1e4 + level * 5e3);
+  const interval =
+    spell === "DragonFlame"
+      ? 1e3
+      : fire
+        ? native
+          ? 1e3
+          : 2e3
+        : large
+          ? 440
+          : spell === "PoisonCloud"
+            ? 1e3
+            : 400;
+  const geom = g.geometry.get(r.map);
+  let show = true;
+  for (let y = center.y - radius; y <= center.y + radius; y++)
+    for (let x = center.x - radius; x <= center.x + radius; x++) {
       if (
-        (r && Math.abs(f - o.x) + Math.abs(y - o.y) > 1) ||
-        f < 0 ||
-        y < 0 ||
-        f >= p.width ||
-        y >= p.height ||
-        p.solid[y * p.width + f]
+        fire &&
+        Math.max(0, Math.abs(x - center.x) - bonus) + Math.max(0, Math.abs(y - center.y) - bonus) >
+          1
       )
         continue;
-      const v = e
-        .map(t.map)
+      if (x < 0 || y < 0 || x >= geom.width || y >= geom.height || geom.solid[y * geom.width + x])
+        continue;
+      const existing = g
+        .map(r.map)
         .actors.find(
-          (x) =>
-            x.spell === i && x.x === f && x.y === y && !x.dead && (x.expires ?? 1 / 0) > e.time,
+          (a) =>
+            a.spell === spell &&
+            a.x === x &&
+            a.y === y &&
+            !a.dead &&
+            (a.expires ?? Infinity) > g.time,
         );
-      if (v) {
-        (r || i === "PoisonCloud" || i === "DragonFlame") &&
-          ((v.expires = e.time + u), (v.target = t.id));
+      if (existing) {
+        if (fire || spell === "PoisonCloud" || spell === "DragonFlame") {
+          existing.expires = g.time + duration;
+          existing.target = r.id;
+        }
         continue;
       }
-      (e.map(t.map).actors.push({
-        id: e.nextId++,
+      g.map(r.map).actors.push({
+        id: g.nextId++,
         kind: "spell",
-        name: i,
-        spell: i,
-        map: t.map,
-        x: f,
+        name: spell,
+        spell,
+        map: r.map,
+        x,
         y,
         dir: 0,
         hp: 1,
         maxHP: 1,
-        dead: !1,
+        dead: false,
         stats: {
-          power: a.damage,
-          interval: h,
-          bonus: a.effect?.value || 0,
-          centerX: o.x,
-          centerY: o.y,
+          power: e.damage,
+          interval,
+          bonus: e.effect?.value || 0,
+          centerX: center.x,
+          centerY: center.y,
+          areaBonus: bonus,
+          areaBaseRadius: large ? 2 : 1,
         },
         buffs: [],
-        show: r || g,
+        show: fire || show,
         actionAt: 0,
         attackAt:
-          (r || i === "PoisonCloud" || i === "DragonFlame") && s
-            ? (Math.floor(e.time / 1e3) + 1) * 1e3
-            : e.time + (r ? 0 : c ? 800 : h),
+          (fire || spell === "PoisonCloud" || spell === "DragonFlame") && native
+            ? (Math.floor(g.time / 1e3) + 1) * 1e3
+            : g.time + (fire ? 0 : large ? 800 : interval),
         moveAt: 0,
-        target: t.id,
-        expires: e.time + u,
-      }),
-        (g = !1));
+        target: r.id,
+        expires: g.time + duration,
+      });
+      show = false;
     }
 }
 
@@ -13672,7 +13956,7 @@ var F = ["Up", "UpRight", "Right", "DownRight", "Down", "DownLeft", "Left", "UpL
       )),
         Ko(e, this.rules),
         tr(e, this.rules.adaptations.gemEnhancement),
-        (e.maxHP = Math.max(1, e.stats.HP || 1)),
+        (capSkillAffixes(e), e.maxHP = Math.max(1, e.stats.HP || 1)),
         (e.maxMP = Math.max(0, e.stats.MP || 0)),
         (e.hp = Math.min(e.hp, e.maxHP)),
         (e.mp = Math.min(e.mp, e.maxMP)));
@@ -14036,6 +14320,7 @@ var F = ["Up", "UpRight", "Right", "DownRight", "Down", "DownLeft", "Left", "UpL
         kind: e,
         at: this.time + t,
         order: this.nextOrder++,
+        areaBonus: skillAreaBonus(a),
         source: a.id,
         target: i.id,
         map: a.map,
@@ -14976,6 +15261,7 @@ var F = ["Up", "UpRight", "Right", "DownRight", "Down", "DownLeft", "Left", "UpL
           ObjectID: e.id,
           Direction: F[e.dir],
           Spell: a,
+          AreaBonus: skillAreaBonus(e),
         }));
       let s = L(this, e, "DC"),
         o = "ACAgility";
@@ -15023,8 +15309,8 @@ var F = ["Up", "UpRight", "Right", "DownRight", "Down", "DownLeft", "Left", "UpL
           const l = direction(e, c),
             u = (l - e.dir + 8) % 8;
           (a === "Thrusting"
-            ? l === e.dir && P(e, c) === 2
-            : P(e, c) === 1 && (a === "CrossHalfMoon" || u <= 2 || u >= 6)) &&
+            ? skillLineContains(e, c, U[e.dir], 2, 2)
+            : P(e, c) >= 1 && P(e, c) <= 1 + skillAreaBonus(e) && (a === "CrossHalfMoon" || u <= 2 || u >= 6)) &&
             this.schedule("hit", 300, e, c, s, "AC", a);
         }
     }
@@ -15066,7 +15352,7 @@ var F = ["Up", "UpRight", "Right", "DownRight", "Down", "DownLeft", "Left", "UpL
             if (
               n.location &&
               P(o, n.location) >
-                (["IceFlame", "IceStorm", "FireBang"].includes(n.spell || "") ? 1 : 2)
+                (["IceFlame", "IceStorm", "FireBang"].includes(n.spell || "") ? 1 + (n.areaBonus || 0) : 2)
             )
               continue;
             const r = this.damage(s, o, n.damage, n.defence, n.spell, !1, !1, n.monsterBasicAttack);
@@ -17729,9 +18015,10 @@ function autoBattleDamageCandidates(
     );
     if (spell === "PoisonCloud" && native)
       power = Math.trunc(power / ([1, 2, 1.5, 1.2][sk.level] ?? 1));
+    const areaBonus = Math.min(5, Math.max(0, Math.trunc(r.stats.AffixAreaBonus || 0)));
     const areaRadius =
       spell === "DragonFlame"
-        ? 2
+        ? 2 + areaBonus
         : [
               "FireBang",
               "IceStorm",
@@ -17740,7 +18027,7 @@ function autoBattleDamageCandidates(
               "FireWall",
               "PoisonCloud",
             ].includes(spell)
-          ? 1
+          ? 1 + areaBonus
           : 0;
     const centers = new Map(enemies.map((a) => [`${a.x},${a.y}`, a]));
     // Empty tiles can be better AoE centers than any monster's own tile.
@@ -17774,11 +18061,11 @@ function autoBattleDamageCandidates(
       let hits = [[center, 1]];
       if (["FireBang", "IceStorm", "IceFlame", "MeteorStrike"].includes(spell))
         hits = enemies
-          .filter((a) => autoBattleDistance(a, center) <= 1)
+          .filter((a) => autoBattleDistance(a, center) <= 1 + areaBonus)
           .map((a) => [a, spell === "MeteorStrike" ? 3 : 1]);
       if (spell === "ThunderStorm")
         hits = enemies
-          .filter((a) => autoBattleDistance(a, r) <= 2)
+          .filter((a) => autoBattleDistance(a, r) <= 2 + areaBonus)
           .map((a) => [a, autoBattleDistance(a, r) > 1 ? 0.5 : 1]);
       if (spell === "ChainThunder") {
         hits = [[center, 1]];
@@ -17814,9 +18101,9 @@ function autoBattleDamageCandidates(
         hits = enemies
           .filter((a) =>
             spell === "FireWall"
-              ? Math.abs(a.x - center.x) + Math.abs(a.y - center.y) <= 1
+              ? Math.max(0, Math.abs(a.x - center.x) - areaBonus) + Math.max(0, Math.abs(a.y - center.y) - areaBonus) <= 1
               : autoBattleDistance(a, center) <=
-                (spell === "DragonFlame" ? 2 : 1),
+                (spell === "DragonFlame" ? 2 : 1) + areaBonus,
           )
           .filter(
             (a) =>
@@ -18392,6 +18679,7 @@ function autoBattleSupportCandidate(
   value,
   priority,
 ) {
+  radius += Math.min(5, Math.max(0, Math.trunc(r.stats.AffixAreaBonus || 0)));
   const geometry = g.geometry.get(r.map),
     centers = new Map();
   for (const target of targets)
@@ -19330,6 +19618,8 @@ function Ar(e, t) {
     1007: "NativePhysicalAbsorbPercent",
     1008: "NativeMagicAbsorbPercent",
     1010: "AffixDamagePercent",
+    1034: "AffixExtraTargets",
+    1035: "AffixAreaBonus",
   }));
 var an = {
   1020: "Warrior",
@@ -19353,7 +19643,7 @@ Object.assign(he, {
 });
 var nn = new Set([
   1001, 1002, 1003, 1004, 1005, 1006, 1007, 1008, 1009, 1010, 1020, 1021, 1022, 1023, 1024, 1025,
-  1026, 1027, 1028, 1029, 1030, 1031, 1032, 1033,
+  1026, 1027, 1028, 1029, 1030, 1031, 1032, 1033, 1034, 1035,
 ]);
 function st(e, t) {
   if (["Warrior", "Wizard", "Taoist"].includes(e.RequiredClass)) return e.RequiredClass === t;

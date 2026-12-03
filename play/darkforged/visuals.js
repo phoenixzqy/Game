@@ -1,3 +1,52 @@
+// The scale uses the covered tile diameter, matching combat's +N tiles on each side.
+function skillEffectScale(spell, caster, phase = "dest") {
+  const bonus = Math.min(5, Math.max(0, caster.areaBonus || 0));
+  if (!bonus || phase === "way") return 1;
+  const melee = {
+    HalfMoon: 1,
+    CrossHalfMoon: 1,
+    WhirlwindSlash: 1,
+    Thrusting: 2,
+    BlazingSword: 5,
+    SkyCleaver: 3,
+    BladeAvalanche: 3,
+    FlashSlash: 3,
+  };
+  const centered = {
+    ThunderStorm: 2,
+    FlameField: 2,
+    LionRoar: 2,
+    Repulsion: 1,
+    EnergyRepulsor: 1,
+    Poisoning: 9,
+  };
+  const placed = {
+    FireBang: 1,
+    IceStorm: 1,
+    IceFlame: 1,
+    MeteorStrike: 1,
+    Blizzard: 2,
+    PoisonCloud: 1,
+    DragonFlame: 2,
+    FireWall: 1,
+    HealingCircle: 1,
+    MassHealing: 1,
+    BlessedArmour: 1,
+    SoulShield: 3,
+    MassHiding: 1,
+    Curse: 3,
+    Plague: 1,
+    TrapHexagon: 1,
+    HellFire: 4,
+    Lightning: 8,
+  };
+  const base =
+    phase === "self"
+      ? (melee[spell] ?? centered[spell])
+      : (placed[spell] ?? centered[spell] ?? melee[spell]);
+  const radius = caster.areaBaseRadius ?? base;
+  return base === undefined ? 1 : (radius + bonus + 0.5) / (radius + 0.5);
+}
 // public/spell-effects.js
 var SpellEffects = class {
   constructor(bindings, draw, missing) {
@@ -14,7 +63,14 @@ var SpellEffects = class {
     }
     const distance = Math.max(Math.abs(caster.x - target.x), Math.abs(caster.y - target.y));
     const travel = b.phases.way ? Math.min(900, Math.max(160, distance * 65)) : 0;
-    this.active.push({ b, caster: { ...caster }, target: { ...target }, at: now, travel });
+    this.active.push({
+      spell,
+      b,
+      caster: { ...caster },
+      target: { ...target },
+      at: now,
+      travel,
+    });
   }
   draw(now) {
     this.active = this.active.filter((e) => {
@@ -31,7 +87,15 @@ var SpellEffects = class {
         if (!f || t < at || t >= at + duration) return;
         const n = Math.min(f.count - 1, Math.floor(((t - at) / duration) * f.count));
         const index = f.start + (f.directions > 1 ? dir * f.stride : 0) + n;
-        if (!f.blankFrames?.includes(index)) this.drawFrame(e.b.pack, index, x * 48, y * 32, true);
+        if (!f.blankFrames?.includes(index))
+          this.drawFrame(
+            e.b.pack,
+            index,
+            x * 48,
+            y * 32,
+            true,
+            skillEffectScale(e.spell, e.caster, phase),
+          );
       };
       const self = e.b.phases.self,
         dx = e.target.x - e.caster.x,
@@ -77,6 +141,12 @@ var SpellEffects = class {
       at.x,
       at.y,
       true,
+      actor.spell === "FireWall"
+        ? 1
+        : Number.isFinite(actor.stats?.areaBaseRadius)
+          ? (actor.stats.areaBaseRadius + (actor.stats.areaBonus || 0) + 0.5) /
+            (actor.stats.areaBaseRadius + 0.5)
+          : 1,
     );
   }
   clear() {
@@ -209,6 +279,10 @@ var SinglePlayerEffects = class extends SpellEffects {
       y = at.y * 32 - 6;
     c.save();
     c.translate(x, y);
+    const areaScale = persistent && Number.isFinite(caster.stats?.areaBaseRadius) ?
+      (caster.stats.areaBaseRadius + (caster.stats.areaBonus || 0) + 0.5) / (caster.stats.areaBaseRadius + 0.5) :
+      skillEffectScale(spell, caster, self ? "self" : "dest");
+    c.scale(areaScale, areaScale);
     c.globalCompositeOperation = "lighter";
     c.strokeStyle = colour;
     c.fillStyle = colour;

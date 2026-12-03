@@ -182,7 +182,7 @@ function dxNameParts(cfg, item) {
   if (dx.rarity === "magic") {
     const prefix = dx.affixes.find((a) => affixDef(cfg, a.id)?.side === "prefix"),
       suffix = dx.affixes.find((a) => affixDef(cfg, a.id)?.side === "suffix");
-    return { kind: "magic", prefix: prefix?.id, suffix: suffix?.id };
+    return { kind: "magic", prefix: prefix && (affixDef(cfg, prefix.id)?.tierNames ? prefix.id + "." + (prefix.tier + 1) : prefix.id), suffix: suffix?.id };
   }
   return null;
 }
