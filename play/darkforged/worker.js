@@ -6821,10 +6821,7 @@ function summonDream(g, r, d, l) {
       ? growth.progress.level
       : Math.min(
           7,
-          stage +
-            Math.max(0, l - learned) +
-            (id === 116 ? 3 : 0) +
-            (r.stats["PetLevel:" + d.Spell] || 0),
+          stage + Math.max(0, l - learned) + (id === 116 ? 3 : 0),
         ),
     cap = summonPetCap(l, r.stats["PetLevel:" + d.Spell] || 0, d);
   for (const a of old) {

@@ -7108,7 +7108,7 @@ function Qs(e, t, a, i) {
       ? p.progress.level
       : Math.min(
           7,
-          s + Math.max(0, i - n) + (o === 116 ? 3 : 0) + (t.stats["PetLevel:" + a.Spell] || 0),
+          s + Math.max(0, i - n) + (o === 116 ? 3 : 0),
         ),
     y = summonPetCap(i, t.stats["PetLevel:" + a.Spell] || 0, a);
   for (const f of h)
