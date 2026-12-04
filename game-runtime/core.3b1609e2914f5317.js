@@ -9177,7 +9177,8 @@ function di(g, r, target, spell, aim) {
   let chosen = g.skill(r, spell);
   if (spell !== "None" && !chosen?.d.DreamSkill) return false;
   const interval = pt(r.level, r.stats, true);
-  r.dir = direction(r, aim || target);
+  const facing = direction(r, aim || target);
+  if (facing >= 0) r.dir = facing;
   r.attackAt = g.time + interval;
   r.actionAt = g.time + Math.min(550, interval);
   r.regenAt = g.time + 1e4;
@@ -15247,10 +15248,12 @@ var F = ["Up", "UpRight", "Right", "DownRight", "Down", "DownLeft", "Left", "UpL
         !targetableMonster(t) ||
         t.friendly ||
         P(e, t) > 1 ||
-        this.time < Math.max(e.actionAt, e.attackAt) ||
-        ((e.dir = direction(e, t)), di(this, e, t, a))
+        this.time < Math.max(e.actionAt, e.attackAt)
       )
         return;
+      const facing = direction(e, t);
+      if (facing >= 0) e.dir = facing;
+      if (di(this, e, t, a)) return;
       const i = this.skill(e, a);
       a !== "None" && !i && (a = "None");
       const n = pt(e.level, e.stats, !!this.rules.adaptations.dreamRuntime);

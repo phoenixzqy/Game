@@ -8984,7 +8984,8 @@ function attackDream(g, r, target, spell, aim) {
   let chosen = g.skill(r, spell);
   if (spell !== "None" && !chosen?.d.DreamSkill) return false;
   const interval = attackDelay(r.level, r.stats, true);
-  r.dir = direction(r, aim || target);
+  const facing = direction(r, aim || target);
+  if (facing >= 0) r.dir = facing;
   r.attackAt = g.time + interval;
   r.actionAt = g.time + Math.min(550, interval);
   r.regenAt = g.time + 1e4;
@@ -14784,7 +14785,8 @@ var Game7 = class {
       this.time < Math.max(r.actionAt, r.attackAt)
     )
       return;
-    r.dir = direction(r, target);
+    const facing = direction(r, target);
+    if (facing >= 0) r.dir = facing;
     if (attackDream(this, r, target, spell)) return;
     const selected = this.skill(r, spell);
     if (spell !== "None" && !selected) spell = "None";
