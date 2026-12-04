@@ -3605,7 +3605,7 @@ function baseItemText(item) {
     lines.push({ text: i18n.t("item.teleport") });
   if (d.AdventureDescription) {
     const setCount = new Set(
-      state.me.equipment
+      itemEquipmentOwner(item).equipment
         .filter(
           (i) =>
             i &&
@@ -5506,7 +5506,7 @@ function dreamEquipmentText(item) {
   );
   const setCards = (d.DreamSets || [])
     .map((set) => {
-      const progress = dreamSetStates(state.me.equipment, items).find((s) => s.id === set.id),
+      const progress = dreamSetStates(itemEquipmentOwner(item).equipment, items).find((s) => s.id === set.id),
         count = progress?.count || 0,
         total = set.members.reduce((n, m) => n + m.count, 0);
       const thresholds = [...new Set(set.effects.map((e) => e.count))].sort((a, b) => a - b);
@@ -539093,6 +539093,13 @@ mercenaryHud.hidden = true;
 mercenaryHud.onclick = () => openMercenary();
 $("#stage").append(mercenaryHud);
 
+// Desktop slots and mobile inspectors render equipment through the same item helpers.
+function itemEquipmentOwner(item) {
+  const role = state.me, mercenary = role?.mercenary;
+  return item.uid != null && mercenary?.equipment.some((worn) => worn?.uid === item.uid)
+    ? mercenary
+    : role;
+}
 function mercenaryRecipient() {
   return !!state?.me?.mercenary && !!$("#win-mercenary");
 }

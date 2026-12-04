@@ -538887,6 +538887,13 @@ mercenaryHud.hidden = true;
 mercenaryHud.onclick = () => openMercenary();
 $("#stage").append(mercenaryHud);
 
+// Desktop slots and mobile inspectors render equipment through the same item helpers.
+function itemEquipmentOwner(item) {
+  const role = state.me, mercenary = role?.mercenary;
+  return item.uid != null && mercenary?.equipment.some((worn) => worn?.uid === item.uid)
+    ? mercenary
+    : role;
+}
 function mercenaryRecipient() {
   return !!state?.me?.mercenary && !!$("#win-mercenary");
 }
