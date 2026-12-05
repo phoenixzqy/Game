@@ -4247,6 +4247,66 @@ function baseItemText(item) {
   );
 }
 
+function useExperienceScrolls(item) {
+  item = state.me.inventory.find((i) => i?.uid === item.uid);
+  if (!item) return;
+  const owner = state.me.id, epoch = state.epoch;
+  const text = (zh, en, es) => ({ "zh-CN": zh, en, es })[i18n.locale] || en;
+  const w = makeWindow("bulk-use", text("批量使用经验卷轴", "Use experience scrolls", "Usar pergaminos de experiencia"), "npc-window");
+  const form = document.createElement("form"), label = document.createElement("label"),
+    count = document.createElement("input"), use = document.createElement("button"),
+    all = document.createElement("button");
+  label.textContent = text("使用数量：", "Quantity: ", "Cantidad: ");
+  count.type = "number";
+  count.min = count.step = "1";
+  count.max = String(item.count);
+  count.value = "1";
+  count.required = true;
+  count.dataset.bulkCount = "";
+  label.append(count);
+  use.type = "submit";
+  use.textContent = text("使用", "Use", "Usar");
+  all.type = "button";
+  all.textContent = text("全部使用", "Use all", "Usar todos");
+  all.dataset.bulkAll = "";
+  all.onclick = () => { count.value = count.max; form.requestSubmit(); };
+  form.onsubmit = async (event) => {
+    event.preventDefault();
+    const current = state.me?.inventory.find((i) => i?.uid === item.uid);
+    if (state.me?.id !== owner || state.epoch !== epoch || !current) return;
+    const amount = Number(count.value);
+    count.max = String(current.count);
+    if (!Number.isSafeInteger(amount) || amount < 1 || !form.reportValidity()) return;
+    use.disabled = all.disabled = true;
+    try {
+      if (await command("UseItem", { UniqueID: item.uid, Count: amount })) w.el.remove();
+    } finally { use.disabled = all.disabled = false; }
+  };
+  form.append(label, use, all);
+  w.body.append(form);
+  count.focus();
+}
+
+// Keep surviving selections after a transaction; consumed stones can use another stack.
+function retainForgeSelection(selection, before, after, defs) {
+  const present = (uid) => after.find((i) => i?.uid === uid);
+  const material = (uid) => {
+    if (present(uid)) return uid;
+    const old = before.find((i) => i?.uid === uid);
+    if (!old || defs.get(old.id)?.Type in equipSlots || defs.get(old.id)?.BossAccessory) return;
+    return after.find((i) => i?.id === old.id && !equipmentLocked(i))?.uid;
+  };
+  const result = { ...selection };
+  delete result.Ingredients;
+  if (!present(result.Target)) delete result.Target;
+  if (result.Material !== undefined) {
+    result.Material = material(result.Material);
+    if (result.Material === undefined) delete result.Material;
+  }
+  if (result.Selected) result.Selected = [...new Set(result.Selected.map(material).filter((uid) => uid !== undefined))];
+  return result;
+}
+
 function tip(el, html, hoverItem) {
   if (mobile) return mobile.tip(el, html);
   if (hoverItem && equipmentHoverable(hoverItem)) return bindEquipmentTip(el, html, hoverItem);
@@ -4285,6 +4345,7 @@ const equipSlots = {
 };
 async function useItem(item, preferredSlot) {
   const d = items.get(item.id);
+  if (d.Type === "ExperienceScroll" && item.count > 1) return useExperienceScrolls(item);
   if (!mobile && mercenaryRecipient() && mercenaryItemAction(item)) return mercenaryUseItem(item, preferredSlot);
   if (d.Type === "Scroll" && [1, 2].includes(d.Shape)) {
     cancelControl();
@@ -550205,6 +550266,7 @@ function openCube(kind = "pandora") {
       repeat = cubeRepeat;
     cubeSubmitting = true;
     button.disabled = true;
+    const selected = { ...forgeSelection }, before = [...state.me.inventory, ...state.me.questInventory];
     let ok;
     try {
       ok = await command(
@@ -550222,7 +550284,10 @@ function openCube(kind = "pandora") {
     }
     if (ok) {
       if (typeof dxTutorialAfterAction === "function" && dxTutorialAfterAction("salvage")) return;
-      openForge(kind);
+      const kept = retainForgeSelection(selected, before, [...state.me.inventory, ...state.me.questInventory], items);
+      cubeSlots = cubeSlots.map((uid) => kept.Selected.includes(uid) ? uid : null);
+      for (const uid of kept.Selected) if (!cubeSlots.includes(uid)) cubeSlots[cubeSlots.indexOf(null)] = uid;
+      quoteCube();
     } else quoteCube();
   };
   dxWorkshopBack(w.body);
@@ -551114,11 +551179,17 @@ function openForge(mode = null, recipeId = null) {
   }
   const submit = w.body.querySelector(".forge-submit");
   submit.onclick = async () => {
-    const recipeId = forgeSelection.Recipe;
+    const selected = { ...forgeSelection }, before = [...state.me.inventory, ...state.me.questInventory];
     submit.disabled = true;
     const ok = await command("Forge", forgeSelection);
     if (!submit.isConnected) return;
-    if (ok) openForge(mode, recipeId);
+    if (ok) {
+      forgeSelection = retainForgeSelection(selected, before, [...state.me.inventory, ...state.me.questInventory], items);
+      if (forgeSelection.Mode !== "recipe") inferForgeMode();
+      renderForgeTarget();
+      renderForgeSlots();
+      quoteForge();
+    }
     else quoteForge();
   };
 }

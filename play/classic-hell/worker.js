@@ -13585,6 +13585,7 @@ var Game7 = class {
     if (r.dead || this.time < (this.lootScanAt || 0)) return;
     this.lootScanAt = this.time + 200;
     const map = this.map(r.map);
+    const loot = r.assist?.autoBattle?.loot;
     map.actors = map.actors.filter((a) => {
       if (
         a.kind !== "item" ||
@@ -13594,6 +13595,7 @@ var Game7 = class {
         a.item?.id === this.rules.adaptations.adventure.chestId ||
         (!a.gold && (!this.defs.has(a.item?.id) || isBagEquipment(this.defs.get(a.item.id)) || ["Quest", "Book"].includes(this.defs.get(a.item.id).Type)))
       ) return true;
+      if (loot && !autoBattleAllowsLoot(loot, a, this.defs, this.rules.adaptations.adventure.chestId, exceptionalPoints)) return true;
       return !this.transferGroundLoot(r, a);
     });
   }
@@ -15769,7 +15771,7 @@ var Game7 = class {
         );
         break;
       case "UseItem":
-        this.useItem(r, Number(data.UniqueID));
+        this.useItem(r, Number(data.UniqueID), data.Count === undefined ? 1 : Number(data.Count));
         break;
       case "EquipItem": {
         const index = r.inventory.findIndex((i) => i?.uid === Number(data.UniqueID)),
@@ -16186,11 +16188,13 @@ var Game7 = class {
     if (amount < d.RequiredAmount)
       throw new LocalizedError(message("core.game.checkUse.15eaf41ca3"));
   }
-  useItem(r, uid) {
+  useItem(r, uid, count = 1) {
     const index = r.inventory.findIndex((i) => i?.uid === uid),
       item = r.inventory[index];
     if (!item) throw new LocalizedError(message("core.game.useItem.9edbd2d8c5"));
     const d = this.defs.get(item.id);
+    if (!Number.isSafeInteger(count) || count < 1 || count > item.count || (count !== 1 && d.Type !== "ExperienceScroll"))
+      throw new LocalizedError(message("core.game.useItem.9edbd2d8c5"));
     this.checkUse(r, d);
     if (isSnowPotion(d) && (r.dead || item.count <= 0 || (r.hp >= r.maxHP && r.mp >= r.maxMP)))
       throw new LocalizedError(message("late.snowNoRecovery"));
@@ -16247,8 +16251,8 @@ var Game7 = class {
       return;
     }
     if (d.Type === "ExperienceScroll") {
-      this.gainXP(r, Number(d.ExperienceValue));
-      item.count--;
+      for (let used = 0; used < count; used++) this.gainXP(r, Number(d.ExperienceValue));
+      item.count -= count;
       if (!item.count) r.inventory[index] = null;
       return;
     }

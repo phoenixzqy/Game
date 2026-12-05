@@ -14055,6 +14055,7 @@ var F = ["Up", "UpRight", "Right", "DownRight", "Down", "DownLeft", "Left", "UpL
       if (r.dead || this.time < (this.lootScanAt || 0)) return;
       this.lootScanAt = this.time + 200;
       const map = this.map(r.map);
+      const loot = r.assist?.autoBattle?.loot;
       map.actors = map.actors.filter((a) => {
         if (
           a.kind !== "item" ||
@@ -14064,6 +14065,7 @@ var F = ["Up", "UpRight", "Right", "DownRight", "Down", "DownLeft", "Left", "UpL
           a.item?.id === this.rules.adaptations.adventure.chestId ||
           (!a.gold && (!this.defs.has(a.item?.id) || isBagEquipment(this.defs.get(a.item.id)) || ["Quest", "Book"].includes(this.defs.get(a.item.id).Type)))
         ) return true;
+        if (loot && !autoBattleAllowsLoot(loot, a, this.defs, this.rules.adaptations.adventure.chestId, ke)) return true;
         return !this.transferGroundLoot(r, a);
       });
     }
@@ -16297,7 +16299,7 @@ var F = ["Up", "UpRight", "Right", "DownRight", "Down", "DownLeft", "Left", "UpL
           is(this, a, Array.isArray(t.Selected) ? t.Selected.map(Number) : []);
           break;
         case "UseItem":
-          this.useItem(a, Number(t.UniqueID));
+          this.useItem(a, Number(t.UniqueID), t.Count === undefined ? 1 : Number(t.Count));
           break;
         case "EquipItem": {
           const i = a.inventory.findIndex((c) => c?.uid === Number(t.UniqueID)),
@@ -16729,11 +16731,13 @@ var F = ["Up", "UpRight", "Right", "DownRight", "Down", "DownLeft", "Left", "UpL
       if ((t.RequiredType === "Level" ? e.level : e.stats[t.RequiredType] || 0) < t.RequiredAmount)
         throw new b(message("core.game.checkUse.15eaf41ca3"));
     }
-    useItem(e, t) {
+    useItem(e, t, count = 1) {
       const a = e.inventory.findIndex((s) => s?.uid === t),
         i = e.inventory[a];
       if (!i) throw new b(message("core.game.useItem.9edbd2d8c5"));
       const n = this.defs.get(i.id);
+      if (!Number.isSafeInteger(count) || count < 1 || count > i.count || (count !== 1 && n.Type !== "ExperienceScroll"))
+        throw new b(message("core.game.useItem.9edbd2d8c5"));
       if (
         (this.checkUse(e, n),
         isSnowPotion(n) && (e.dead || i.count <= 0 || (e.hp >= e.maxHP && e.mp >= e.maxMP)))
@@ -16792,9 +16796,9 @@ var F = ["Up", "UpRight", "Right", "DownRight", "Down", "DownLeft", "Left", "UpL
           return;
         }
         if (n.Type === "ExperienceScroll") {
-          (this.gainXP(e, Number(n.ExperienceValue)),
-            i.count--,
-            i.count || (e.inventory[a] = null));
+          for (let used = 0; used < count; used++) this.gainXP(e, Number(n.ExperienceValue));
+          i.count -= count;
+          if (!i.count) e.inventory[a] = null;
           return;
         }
         if (n.Type === "Gem") {
